@@ -49,6 +49,50 @@ namespace TeklaMcp.Tests
         }
 
         [Fact]
+        public void Tools_Phase13AreRegisteredAndBatchable()
+        {
+            var tools = WriteTools.Create(null).ToList();
+            Assert.Contains("tekla_create_component", WriteTools.BatchStepNames);
+            Assert.Contains("tekla_create_component", BatchTool.CreatingTools);
+            var create = tools.Single(t => t.Name == "tekla_create_component").InputSchema;
+            foreach (var k in new[] { "kind", "number", "attributes_file" }) Assert.Contains(k, ((JArray)create["required"]).Values<string>());
+            Assert.DoesNotContain("primary_guid", ((JArray)create["required"]).Values<string>());   // a component kind takes input points instead
+            Assert.Equal(4, ((JArray)create["properties"]["kind"]["enum"]).Count);
+            var set = tools.Single(t => t.Name == "tekla_modify_objects").InputSchema["properties"]["set"]["properties"];
+            foreach (var k in new[] { "bolt_standard", "bolt_size_mm", "tolerance_mm", "size_above_mm", "type_above", "shop_weld", "attributes", "attributes_file" }) Assert.NotNull(set[k]);
+            Assert.Contains(TeklaMcp.Tools.Query.QueryTools.Create(null), t => t.Name == "tekla_get_component");
+        }
+
+        [Fact]
+        public void AttributeFile_ParsesNamesTypesAndDefaults()
+        {
+            var a = AttributeFile.Parse(new[]
+            {
+                "joint_attributes.mat \"S275\"", "joint_attributes.tpl1 -2147483648.000000", "joint_attributes.tpl2 12.000000",
+                "joint_attributes.nb 3", "joint_attributes.weld -2147483648", "garbage line", ""
+            });
+            Assert.Equal(5, a.Count);
+            Assert.Equal("string", a["mat"].Type); Assert.False(a["mat"].IsDefault);
+            Assert.Equal("double", a["TPL1"].Type); Assert.True(a["tpl1"].IsDefault);   // names are case-insensitive
+            Assert.False(a["tpl2"].IsDefault);
+            Assert.Equal("integer", a["nb"].Type); Assert.True(a["weld"].IsDefault);
+        }
+
+        [Fact]
+        public void AttributeFile_ParsesPluginXml()
+        {
+            var a = AttributeFile.ParseAny("<?xml version=\"1.0\"?>\n<config>\n <TopAsBott>0</TopAsBott>\n <SpacBarsBottSec><Millimeters>200</Millimeters></SpacBarsBottSec>\n" +
+                                           " <BottGradeSec>Undefined</BottGradeSec>\n <NumberBarsBottSec>-2147483648</NumberBarsBottSec>\n <Ratio>0.5</Ratio>\n</config>");
+            Assert.Equal(5, a.Count);
+            Assert.Equal("integer", a["TopAsBott"].Type);
+            Assert.Equal("double", a["SpacBarsBottSec"].Type); Assert.Equal("200", a["SpacBarsBottSec"].Raw);
+            Assert.Equal("string", a["BottGradeSec"].Type);
+            Assert.True(a["NumberBarsBottSec"].IsDefault);
+            Assert.Equal("double", a["Ratio"].Type);
+            Assert.Equal(2, AttributeFile.ParseAny("joint_attributes.a 1\r\njoint_attributes.b \"x\"\r\n").Count);   // text file by content
+        }
+
+        [Fact]
         public void Tools_Phase10AreRegisteredAndBatchable()
         {
             var tools = WriteTools.Create(null).ToList();

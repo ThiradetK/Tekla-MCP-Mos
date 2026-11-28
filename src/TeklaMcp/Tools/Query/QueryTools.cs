@@ -133,6 +133,17 @@ namespace TeklaMcp.Tools.Query
                 "part_features", null,
                 r => r["total"] + " feature(s) on " + r["part"]["guid"] + "; volume " + r["volume_mm3"] + " mm3.");
 
+            yield return new WorkerTool(w, "tekla_get_component", "Get component",
+                "A component (connection, detail, seam, custom component): number, status, primary/secondary parts or reference point, child objects (paged) " +
+                "and the attribute values that are set. The Open API cannot list attribute names, so names come from an attribute file (default standard)." + Global,
+                S.Object(ObjectFilter.Merge(new JObject
+                {
+                    ["guid"] = S.String("Component GUID."),
+                    ["attributes_file"] = S.String("Attribute file whose names are read (without extension). Default standard.")
+                }, Paging(500)), "guid"),
+                "component", null,
+                r => r["kind"] + " " + r["number"] + " (" + r["catalog_name"] + "): status " + r["status"] + ", " + r["children_total"] + " child object(s).");
+
             yield return new WorkerTool(w, "tekla_get_project_info", "Get project information",
                 "Project information of the open model (name, project_number, builder, object, address, designer, description, dates, info1/2, location, town, region, country, postal code/box) and its user-defined string attributes.",
                 S.Object(), "project_info", null,
@@ -143,7 +154,7 @@ namespace TeklaMcp.Tools.Query
                 "Use it to check a profile/material name before creating objects.",
                 S.Object(ObjectFilter.Merge(new JObject
                 {
-                    ["kind"] = S.String("Catalog to list (mesh = rebar mesh catalog).", new[] { "profile", "material", "bolt", "rebar", "mesh" }),
+                    ["kind"] = S.String("Catalog to list (mesh = rebar mesh catalog; component = connections, details, components with number, type and attribute files).", new[] { "profile", "material", "bolt", "rebar", "mesh", "component" }),
                     ["filter"] = S.String("Name filter with * and ? wildcards (e.g. \"WF400*\", \"SS*\").")
                 }, Paging(1000)), "kind"),
                 "catalog",

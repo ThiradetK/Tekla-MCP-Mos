@@ -56,6 +56,7 @@ namespace TeklaMcp.Tekla
                     case "create_fitting": return CreateFitting(m, p, apply);
                     case "create_edge_chamfer": return CreateEdgeChamfer(m, p, apply);
                     case "remove_from_assembly": return RemoveFromAssembly(m, p, apply);
+                    case "create_component": return CreateComponent(m, p, apply);
                     case "create_rebar_splice": return CreateSplice(m, p, apply);
                     case "transform": return Transform(m, p, apply);
                     case "set_project_info": return SetProjectInfo(m, p, apply);
@@ -279,7 +280,6 @@ namespace TeklaMcp.Tekla
             string profile = null, material = null;
             if (set["profile"] != null) profile = Profile((string)set["profile"]);
             if (set["material"] != null) material = Material((string)set["material"]);
-            if (set["bolt_standard"] != null || set["bolt_size_mm"] != null) throw Invalid("Changing bolts is not supported by tekla_modify_objects; delete and recreate the bolt group.");
 
             var changes = new JArray(); var unsupported = new List<string>();
             foreach (var o in objs)
@@ -318,10 +318,14 @@ namespace TeklaMcp.Tekla
                         foreach (var k in GridKeys) if (set[k] != null) fields[k] = Change(GridValue(g, k), (string)set[k]);
                         if (set.Properties().Any(x => x.Name != "uda" && x.Name != "phase" && !GridKeys.Contains(x.Name))) unsupported.Add(Guid(o) + ": a grid takes only coordinate_x/y/z, label_x/y/z, uda");
                         break;
+                    case TSM.BoltGroup _: Allow(o, set, BoltKeys, unsupported); break;
+                    case TSM.BaseWeld _: Allow(o, set, WeldKeys, unsupported); break;
+                    case TSM.BaseComponent bc: Allow(o, set, new[] { "attributes", "attributes_file" }, unsupported); ComponentChanges(m, bc, set, fields); break;
                     default:
                         if (set.Properties().Any(x => x.Name != "uda" && x.Name != "phase")) unsupported.Add(Guid(o) + ": only uda and phase can be changed on " + o.GetType().Name);
                         break;
                 }
+                BoltWeldChanges(o, set, fields, unsupported);
                 if (!(o is TSM.Grid)) ExtraChanges(m, o, set, fields, unsupported);
                 else if (GridKeys.Any(k => set[k] != null && string.IsNullOrWhiteSpace((string)set[k]))) throw Invalid("grid coordinates and labels must not be empty.");
                 if (set["uda"] is JArray udas) foreach (var u in udas.OfType<JObject>()) fields["uda." + (string)u["name"]] = Change(UserValue(o, (string)u["name"]), (string)u["value"]);
@@ -369,7 +373,8 @@ namespace TeklaMcp.Tekla
                         break;
                 }
                 if (o is TSM.Grid gr) foreach (var k in GridKeys) if (set[k] != null) SetGridValue(gr, k, (string)set[k]);
-                ApplyExtraChanges(o, (JObject)changes.First(c => (string)c["guid"] == Guid(o))["changes"]);
+                var oc = (JObject)changes.First(c => (string)c["guid"] == Guid(o))["changes"];
+                ApplyExtraChanges(o, oc); ApplyBoltWeldChanges(o, oc); ApplyComponentChanges(o, oc);
                 if (set["uda"] is JArray udas) foreach (var u in udas.OfType<JObject>()) SetUda(o, u);
                 if (!o.Modify()) failed.Add(Guid(o));
             }
@@ -386,9 +391,10 @@ namespace TeklaMcp.Tekla
                     JToken actual = ch.Name == "position" && o is TSM.Part pp ? PositionJson(pp.Position)
                                   : ch.Name.StartsWith("uda.") ? (JToken)UserValue(o, ch.Name.Substring(4))
                                   : ch.Name == "size" ? row["profile"] : ch.Name == "grade" ? row["material"]
-                                  : ExtraField(o, ch.Name) ?? row[ch.Name];
+                                  : BoltWeldField(o, ch.Name, ch.Value) ?? ExtraField(o, ch.Name) ?? row[ch.Name];
                     TeklaRebar.Match(ch.Value["to"], actual, Guid(o) + " " + ch.Name, mismatches);
                 }
+                if (o is TSM.BaseComponent bc2 && StatusOf(bc2) is string st && st != "STATUS_OK") mismatches.Add(Guid(o) + " component status is " + st + " after modify (it may have lost its child objects)");
             }
             return Applied("Modified " + (objs.Count - failed.Count) + " of " + objs.Count + " object(s).", objs, after, mismatches);
         }
@@ -459,7 +465,13 @@ namespace TeklaMcp.Tekla
                 }
             foreach (var rs in objs.OfType<TSM.RebarSet>())
                 foreach (var d in TeklaQuery.Each(rs.GetReinforcements()).Concat(TeklaQuery.Each(rs.GetRebarModifiers())).Concat(TeklaQuery.Each(rs.GetRebarSetAdditions()))) Dep(d);
-            var preview = Preview("DELETE " + objs.Count + " object(s)" + (dependents.Count > 0 ? "; " + dependents.Count + " attached bolt/weld/rebar/rebar set/cut/fitting/chamfer object(s) may be deleted with them" : "") + ". This cannot be undone.",
+            // components on deleted parts go with them (a connection is deleted with its secondary part); list them and their children
+            var comps = objs.OfType<TSM.BaseComponent>().ToList();
+            foreach (var pt in objs.OfType<TSM.Part>())
+                foreach (var lc in LinkedComponents(m, pt)) if (!targetSet.Contains(Guid(lc)) && !comps.Any(x => Guid(x) == Guid(lc))) { Dep(lc); comps.Add(lc); }
+            foreach (var bc in comps)
+                foreach (var d in TeklaQuery.Each(bc.GetChildren()).Where(x => !(x is TSM.ControlPoint))) Dep(d);
+            var preview = Preview("DELETE " + objs.Count + " object(s)" + (dependents.Count > 0 ? "; " + dependents.Count + " attached bolt/weld/rebar/rebar set/cut/fitting/chamfer/component child object(s) may be deleted with them" : "") + ". This cannot be undone.",
                 new JObject { ["attached_objects_may_be_deleted"] = new JArray(dependents.Values) });
             preview["objects"] = new JArray(objs.Select(o => { var r = TeklaQuery.Brief(o); TeklaQuery.AddQuantities(o, r); return r; }));
             Warn(preview, objs.Count + dependents.Count);
@@ -614,6 +626,12 @@ namespace TeklaMcp.Tekla
             string name = s.Trim().ToUpperInvariant();
             if (!name.StartsWith("WELD_TYPE_") && !name.StartsWith("STEEP_")) name = "WELD_TYPE_" + name;
             return Enum<TSM.BaseWeld.WeldTypeEnum>(name, "weld type");
+        }
+
+        private static void Allow(TSM.ModelObject o, JObject set, string[] keys, List<string> unsupported)
+        {
+            var bad = set.Properties().Select(x => x.Name).Where(n => n != "uda" && n != "phase" && !keys.Contains(n)).ToList();
+            if (bad.Count > 0) unsupported.Add(Guid(o) + ": " + string.Join("/", bad) + " cannot be changed on " + o.GetType().Name + " (allowed: " + string.Join(", ", keys) + ", uda, phase)");
         }
 
         private static List<TSM.ModelObject> Targets(TSM.Model m, JObject p)

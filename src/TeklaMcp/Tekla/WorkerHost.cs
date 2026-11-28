@@ -71,6 +71,7 @@ namespace TeklaMcp.Tekla
                     case "project_info": result = write.ProjectInfo(args); break;
                     case "check_rebar": result = write.Rebar.Check(args); break;
                     case "part_features": result = write.PartFeatures(args); break;
+                    case "component": result = write.ComponentDetails(args); break;
                     case "write":
                         string action = (string)args["action"] ?? "";
                         result = action.StartsWith("drawing_") || action == "numbering" ? drawing.Write(args) : write.Run(args);

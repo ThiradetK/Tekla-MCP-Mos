@@ -25,6 +25,18 @@ internal static class Program
         AppDomain.CurrentDomain.AssemblyResolve += Resolve;
         if (args.Length >= 2 && args[0] == "options") return Options(args);
         if (args.Length >= 2 && args[0] == "profile") return ProfileProbe(args);
+        if (args.Length == 1 && args[0] == "probe19")
+        {
+            var realOut = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+            Console.SetOut(Console.Error);
+            try { return RunProbe19(realOut); } catch (Exception ex) { realOut.WriteLine("Error: " + ex); return 1; }
+        }
+        if (args.Length == 1 && args[0] == "probe18")
+        {
+            var realOut = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+            Console.SetOut(Console.Error);
+            try { return RunProbe18(realOut); } catch (Exception ex) { realOut.WriteLine("Error: " + ex); return 1; }
+        }
         if (args.Length == 1 && args[0] == "probe17")
         {
             var realOut = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
@@ -138,6 +150,12 @@ internal static class Program
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static int RunProbe17(TextWriter o) => Probe17.Run(o);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static int RunProbe18(TextWriter o) => Probe18.Run(o);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static int RunProbe19(TextWriter o) => Probe19.Run(o);
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static int RunProbe15(TextWriter o, string mode) => mode == "followup" ? Probe15.Followup(o) : mode == "offsets" ? Probe15.Offsets(o) : mode == "readback" ? Probe15.Readback(o) : mode == "modify" ? Probe15.ModifySafe(o) : Probe15.Run(o);

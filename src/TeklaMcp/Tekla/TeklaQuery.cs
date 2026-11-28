@@ -211,6 +211,19 @@ namespace TeklaMcp.Tekla
             return _parametricPrefixes = list.Distinct().ToList();
         }
 
+        /// <summary>Folders Tekla searches for attribute files: model attributes, then XS_PROJECT, XS_FIRM, XS_SYSTEM.</summary>
+        internal static List<string> AttributeDirs(TSM.Model m)
+        {
+            var dirs = new List<string> { Path.Combine(m.GetInfo().ModelPath, "attributes") };
+            foreach (var opt in new[] { "XS_PROJECT", "XS_FIRM", "XS_SYSTEM" })
+            {
+                string v = null;
+                global::Tekla.Structures.TeklaStructuresSettings.GetAdvancedOption(opt, ref v);
+                if (!string.IsNullOrEmpty(v)) dirs.AddRange(v.Split(';').Select(d => d.Trim()).Where(d => d.Length > 0));
+            }
+            return dirs;
+        }
+
         internal List<JObject> CatalogRows(string kind)
         {
             if (_catalogCache.TryGetValue(kind ?? "", out var cached)) return cached;
@@ -260,7 +273,25 @@ namespace TeklaMcp.Tekla
                         ["left_overhang_cross_mm"] = mi.Current.LeftOverhangCross, ["right_overhang_cross_mm"] = mi.Current.RightOverhangCross
                     });
                     break;
-                default: throw new TeklaException("invalid_kind", "kind must be profile, material, bolt, rebar or mesh.");
+                case "component":
+                    // system items have an empty Name; the name is in UIName ("End plate (144)")
+                    var files = AttributeDirs(_session.RequireModel()).Where(Directory.Exists).SelectMany(d => Directory.GetFiles(d))
+                        .GroupBy(f => Path.GetExtension(f).TrimStart('.'), StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(g => g.Key, g => g.Select(Path.GetFileNameWithoutExtension).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList(), StringComparer.OrdinalIgnoreCase);
+                    var ce = cat.GetComponentItems();
+                    while (ce.MoveNext())
+                    {
+                        var ci = (global::Tekla.Structures.Catalogs.ComponentItem)ce.Current;
+                        string ext = ci.AttributeFileExtension ?? "";
+                        rows.Add(new JObject
+                        {
+                            ["name"] = string.IsNullOrEmpty(ci.UIName) ? ci.Name : ci.UIName, ["component_name"] = ci.Name, ["number"] = ci.Number,
+                            ["type"] = ci.Type.ToString().ToLowerInvariant(), ["attribute_file_extension"] = ext,
+                            ["attribute_files"] = new JArray(files.TryGetValue(ext, out var fl) ? fl : new List<string>())
+                        });
+                    }
+                    break;
+                default: throw new TeklaException("invalid_kind", "kind must be profile, material, bolt, rebar, mesh or component.");
             }
             _catalogCache[kind] = rows;
             return rows;
@@ -441,6 +472,7 @@ namespace TeklaMcp.Tekla
                     break;
                 case TSM.BaseComponent c:
                     r["name"] = c.Name; r["number"] = c.Number;
+                    if (TeklaWrite.StatusOf(c) is string st) r["status"] = st;
                     break;
                 case TSM.Grid g:
                     r["coordinate_x"] = g.CoordinateX; r["coordinate_y"] = g.CoordinateY; r["coordinate_z"] = g.CoordinateZ;

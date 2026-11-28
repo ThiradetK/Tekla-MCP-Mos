@@ -31,7 +31,7 @@ namespace TeklaMcp.Tests
         public void WriteTools_AreTwoStepAndNamed()
         {
             var tools = WriteTools.Create(null).ToList();
-            Assert.Equal(28, tools.Count);
+            Assert.Equal(29, tools.Count);
             Assert.All(tools, t =>
             {
                 Assert.StartsWith("tekla_", t.Name);
