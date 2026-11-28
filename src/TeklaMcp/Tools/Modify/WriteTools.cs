@@ -50,6 +50,7 @@ namespace TeklaMcp.Tools.Modify
         public static readonly string[] BatchStepNames =
         {
             "tekla_create_beam", "tekla_create_column", "tekla_create_plate", "tekla_create_bolts", "tekla_create_weld", "tekla_create_rebar",
+            "tekla_create_rebar_end_detail", "tekla_create_rebar_splitter", "tekla_create_rebar_property_modifier", "tekla_create_rebar_set_addition",
             "tekla_create_grid", "tekla_create_assembly", "tekla_add_to_assembly", "tekla_modify_objects", "tekla_move_objects",
             "tekla_copy_objects", "tekla_delete_objects"
         };
@@ -79,6 +80,60 @@ namespace TeklaMcp.Tools.Modify
             ["value"] = S.String("Value as text."),
             ["type"] = S.String("Value type. Default string.", new[] { "string", "double", "integer" })
         }, "name", "value"), "User-defined attributes to set.");
+
+        private static JObject Points(string d) => S.Array(S.Array(S.Number("mm"), "[x, y, z]"), d);
+
+        /// <summary>Leg faces of a rebar set or addition. Cover is the caller's value (no standard values in code).</summary>
+        private static JObject LegFaces() => S.Array(S.Object(new JObject
+        {
+            ["contour_mm"] = Points("Flat polygon (3-99 points, global mm) on the concrete surface the bar legs follow."),
+            ["cover_mm"] = S.Number("Cover from this face to the bar surface, mm. Measured from the generated bars after apply and corrected.", 0),
+            ["reversed"] = S.Boolean("Reverse the face side (Tekla RebarLegFace.Reversed). Default false.")
+        }, "contour_mm", "cover_mm"), "Leg faces (1-" + TeklaRebar.MaxLegFaces + "), in bar order. A closed stirrup is 4 faces around the section with close_shape false.");
+
+        private static JObject Guidelines() => S.Array(S.Object(new JObject
+        {
+            ["curve_mm"] = Points("Line along which the bars are distributed (2-99 points, global mm)."),
+            ["start_offset_mm"] = S.Number("Offset of the first bar from the start of the guideline, mm."),
+            ["end_offset_mm"] = S.Number("Offset of the last bar from the end of the guideline, mm."),
+            ["start_offset_type"] = S.String("Default exact.", new[] { "exact", "minimum" }),
+            ["end_offset_type"] = S.String("Default exact.", new[] { "exact", "minimum" }),
+            ["zones"] = S.Array(S.Object(new JObject
+            {
+                ["spacing_mm"] = S.Number("Bar spacing, mm.", 0.1),
+                ["spacing_type"] = S.String("exact or target spacing.", new[] { "exact", "target" }),
+                ["length"] = S.Number("Zone length: mm (absolute) or percent of the guideline (relative).", 0.001),
+                ["length_type"] = S.String("absolute (mm) or relative (%).", new[] { "absolute", "relative" }),
+                ["number_of_spaces"] = S.Integer("Number of spaces in the zone (optional).", 1),
+                ["number_of_spaces_type"] = S.String("Required with number_of_spaces.", new[] { "exact", "target" })
+            }, "spacing_mm", "spacing_type", "length", "length_type"), "Spacing zones (1-" + TeklaRebar.MaxZones + ") along the guideline.")
+        }, "curve_mm", "start_offset_mm", "end_offset_mm", "zones"), "Guidelines (1-" + TeklaRebar.MaxGuidelines + ").");
+
+        private static JObject ModifierBase(JObject extra)
+        {
+            var p = new JObject
+            {
+                ["rebar_set_guid"] = S.String("Rebar set GUID."),
+                ["curve_mm"] = Points("Modifier line (2-99 points, global mm). Bars it crosses are affected."),
+                ["bars_affected"] = S.String("Default all_bars.", new[] { "all_bars", "every_second_bar", "every_third_bar", "every_fourth_bar" }),
+                ["first_affected_bar"] = S.Integer("First affected bar (Tekla FirstAffectedBar).", 0)
+            };
+            foreach (var x in extra.Properties()) p[x.Name] = x.Value;
+            return p;
+        }
+
+        private static JObject Cranking(bool splitter)
+        {
+            var p = new JObject
+            {
+                ["cranking_type"] = S.String("Cranking type.", new[] { "custom", "standard" }),
+                ["cranked_length_type"] = S.String("How the cranked length is given.", new[] { "diagonal_ratio", "diagonal_distance", "horizontal_ratio", "horizontal_distance" }),
+                ["cranked_distance_mm"] = S.Number("Cranked distance, mm."), ["cranked_offset_mm"] = S.Number("Cranked offset, mm."),
+                ["cranked_ratio"] = S.Number("Cranked ratio."), ["crank_straight_length_mm"] = S.Number("Straight length, mm."), ["crank_rotation_deg"] = S.Number("Rotation, degrees.")
+            };
+            if (splitter) p["crank_side"] = S.String("Crank side.", new[] { "left", "right" });
+            return S.Object(p, "cranking_type");
+        }
 
         private static JObject PartProps(JObject extra)
         {
@@ -145,19 +200,69 @@ namespace TeklaMcp.Tools.Modify
                 new[] { "main_part_guid", "secondary_part_guid", "size_above_mm" }, "create_weld");
 
             yield return new WorkerWriteTool(w, "tekla_create_rebar", "Create reinforcement",
-                "Create a single rebar or a rebar group in a concrete part. points_mm is the bar shape polygon. For a group the shape is distributed from start_mm to end_mm at target spacing_mm. " +
-                "Grade + size are checked against the rebar catalog (e.g. SD40 16, SR24 9).",
+                "Create reinforcement in a concrete part. kind=set (default): a Tekla rebar set from leg_faces + guidelines; Tekla generates the bars on commit, " +
+                "and the cover of each leg face is measured from the bars and corrected to cover_mm. Bar ends stop at Tekla's own end cover (not set by this tool). " +
+                "kind=single / group: points_mm is the bar shape polygon; a group is distributed from start_mm to end_mm at target spacing_mm. " +
+                "Grade + size are checked against the rebar catalog. Cover, spacing, offsets and hooks come only from the caller.",
                 ToolLevel.Write, new JObject
                 {
-                    ["kind"] = S.String("single or group.", new[] { "single", "group" }),
+                    ["kind"] = S.String("set (default), single or group.", new[] { "set", "single", "group" }),
+                    ["leg_faces"] = LegFaces(), ["guidelines"] = Guidelines(),
+                    ["layer_order_number"] = S.Integer("set: layer order (1 = outermost). Default 1.", 1),
+                    ["close_shape"] = S.Boolean("set: Tekla CloseShape. Default false (spike S9: true breaks a 4-face stirrup)."),
                     ["father_part_guid"] = S.String("Concrete part GUID that holds the rebar."),
-                    ["points_mm"] = S.Array(S.Array(S.Number("mm"), "[x, y, z]"), "Bar shape points (2-99), global mm."),
+                    ["points_mm"] = S.Array(S.Array(S.Number("mm"), "[x, y, z]"), "single/group: bar shape points (2-99), global mm."),
                     ["grade"] = S.String("Rebar grade, e.g. \"SD40\"."), ["size"] = S.String("Rebar size, e.g. \"16\"."),
                     ["name"] = S.String("Rebar name."), ["class"] = S.Integer("Class number.", 0),
                     ["start_mm"] = Pt("group: distribution start point"), ["end_mm"] = Pt("group: distribution end point"),
                     ["spacing_mm"] = S.Number("group: target spacing, mm.", 1)
                 },
-                new[] { "kind", "father_part_guid", "points_mm", "grade", "size" }, "create_rebar");
+                new[] { "father_part_guid", "grade", "size" }, "create_rebar");
+
+            yield return new WorkerWriteTool(w, "tekla_create_rebar_end_detail", "Create rebar end detail modifier",
+                "Add an end detail modifier (hook, cranking or threading) to the bar ends of a rebar set that the curve crosses. Standard hook shapes use Tekla's own dimensions; give angle/radius/length with custom_hook. Values not given are left to Tekla.",
+                ToolLevel.Write, ModifierBase(new JObject
+                {
+                    ["hook"] = S.Object(new JObject
+                    {
+                        ["shape"] = S.String("Hook shape.", new[] { "no_hook", "hook_90_degrees", "hook_135_degrees", "hook_180_degrees", "custom_hook" }),
+                        ["angle_deg"] = S.Number("custom_hook only: hook angle, degrees."), ["radius_mm"] = S.Number("custom_hook only: bend radius, mm.", 0.1), ["length_mm"] = S.Number("custom_hook only: hook straight length, mm.", 0.1)
+                    }, "shape"),
+                    ["cranking"] = Cranking(false),
+                    ["threading"] = S.Object(new JObject
+                    {
+                        ["threading_type"] = S.String("Threading type name."), ["length_mm"] = S.Number("Thread length, mm.", 0.1), ["extra_fabrication_length_mm"] = S.Number("Extra fabrication length, mm.")
+                    }, "threading_type")
+                }), new[] { "rebar_set_guid", "curve_mm" }, "create_rebar_end_detail");
+
+            yield return new WorkerWriteTool(w, "tekla_create_rebar_splitter", "Create rebar splitter",
+                "Split the bars of a rebar set where the curve crosses them, with a lap or a crank.", ToolLevel.Write,
+                ModifierBase(new JObject
+                {
+                    ["split_type"] = S.String("Split with a lap or a crank.", new[] { "lapping", "cranking" }),
+                    ["lapping"] = S.Object(new JObject
+                    {
+                        ["lapping_type"] = S.String("Lapping type.", new[] { "custom", "standard" }), ["lap_length_mm"] = S.Number("Lap length, mm.", 0.1),
+                        ["lap_side"] = S.String("Lap side.", new[] { "left", "right", "middle" }), ["lap_placement"] = S.String("Lap placement.", new[] { "on_leg_face", "perpendicular_to_leg_face" })
+                    }, "lapping_type"),
+                    ["cranking"] = Cranking(true),
+                    ["split_offset_mm"] = S.Number("Split offset, mm."),
+                    ["stagger_type"] = S.String("Stagger.", new[] { "no_stagger", "stagger_left", "stagger_right", "stagger_middle" }),
+                    ["stagger_offset_mm"] = S.Number("Stagger offset, mm.")
+                }), new[] { "rebar_set_guid", "curve_mm", "split_type" }, "create_rebar_splitter");
+
+            yield return new WorkerWriteTool(w, "tekla_create_rebar_property_modifier", "Create rebar property modifier",
+                "Change name, grade, size or class of the bars of a rebar set that the curve crosses. Grade + size are checked against the rebar catalog.", ToolLevel.Write,
+                ModifierBase(new JObject
+                {
+                    ["properties"] = S.Object(new JObject { ["name"] = S.String("Bar name."), ["grade"] = S.String("Grade."), ["size"] = S.String("Size."), ["class"] = S.Integer("Class.", 0) }),
+                    ["grouping_type"] = S.String("Grouping.", new[] { "automatic", "manual", "no_grouping" })
+                }), new[] { "rebar_set_guid", "curve_mm", "properties" }, "create_rebar_property_modifier");
+
+            yield return new WorkerWriteTool(w, "tekla_create_rebar_set_addition", "Create rebar set addition",
+                "Add leg faces to an existing rebar set: extra bar legs at the bar ends (a face across the bar ends, not parallel to the bars). Each face's cover is measured after apply and reported (not corrected: Tekla modifies additions wrongly).", ToolLevel.Write,
+                new JObject { ["rebar_set_guid"] = S.String("Rebar set GUID."), ["leg_faces"] = LegFaces() },
+                new[] { "rebar_set_guid", "leg_faces" }, "create_rebar_set_addition");
 
             yield return new WorkerWriteTool(w, "tekla_create_grid", "Create grid",
                 "Create a grid. Coordinates use Tekla grid syntax (first value absolute, then spacings, n*spacing allowed), e.g. coordinate_x \"0 4*6000\", label_x \"A B C D E\".",
@@ -186,7 +291,8 @@ namespace TeklaMcp.Tools.Modify
                 new[] { "target_guid", "part_guids" }, "assemble");
 
             yield return new WorkerWriteTool(w, "tekla_modify_objects", "Modify objects",
-                "Change attributes of objects by GUID (max " + TeklaWrite.MaxObjects + "). Parts: profile, material, name, class, finish, position. Rebar: size, grade, name, class. Any object: uda. " +
+                "Change attributes of objects by GUID (max " + TeklaWrite.MaxObjects + "). Parts: profile, material, name, class, finish, position. Rebar and rebar sets: size, grade, name, class " +
+                "(bars generated by a set are refused: change the set or add a property modifier). Any object: uda. " +
                 "The preview shows from -> to for every object.",
                 ToolLevel.Write, new JObject
                 {
@@ -211,7 +317,7 @@ namespace TeklaMcp.Tools.Modify
                 new[] { "guids", "vector_mm" }, "copy");
 
             yield return new WorkerWriteTool(w, "tekla_delete_objects", "Delete objects",
-                "Delete objects by GUID (max " + TeklaWrite.MaxObjects + "). Bolts, welds and rebar attached to deleted parts may be deleted too; the preview lists them.", ToolLevel.Destructive,
+                "Delete objects by GUID (max " + TeklaWrite.MaxObjects + "). Bolts, welds, rebar and rebar sets (with their bars, modifiers and additions) attached to deleted parts or sets may be deleted too; the preview lists them. Bars generated by a set cannot be deleted alone.", ToolLevel.Destructive,
                 new JObject { ["guids"] = Guids("Objects to delete.") },
                 new[] { "guids" }, "delete");
 

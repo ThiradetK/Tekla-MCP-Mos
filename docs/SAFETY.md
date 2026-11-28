@@ -13,8 +13,8 @@ Tekla Open API **ไม่มี undo** ทุกการเปลี่ยน�
 
 | ระดับ | tool | เงื่อนไข |
 |---|---|---|
-| READ | 21 ตัว (รวม `tekla_open_drawing` ที่เปิด drawing editor อย่างเดียว ไม่ save และ `tekla_export_ifc` / `tekla_export_nc` / `tekla_export_drawings` ที่สร้างไฟล์ในโฟลเดอร์ใหม่) เช่น `tekla_find_objects`, `tekla_quantity_summary`, `tekla_clash_check` | รันได้ทันที ไม่เปลี่ยนโมเดล (`tekla_select_objects` เปลี่ยนแค่การเลือกในหน้าจอ, `tekla_clash_check` เปลี่ยน selection ชั่วคราวแล้วคืนให้, `tekla_export_data` / `tekla_run_report` สร้างไฟล์ใหม่ ไม่เขียนทับ) |
-| WRITE | 21 ตัว: สร้าง / แก้ / ย้าย / คัดลอก / assembly / work plane / save / numbering / drawing (สร้าง แก้ title issue update ใส่ text ปิด) | ต้อง preview → อนุมัติ → apply |
+| READ | 22 ตัว (รวม `tekla_open_drawing` ที่เปิด drawing editor อย่างเดียว ไม่ save และ `tekla_export_ifc` / `tekla_export_nc` / `tekla_export_drawings` ที่สร้างไฟล์ในโฟลเดอร์ใหม่) เช่น `tekla_find_objects`, `tekla_quantity_summary`, `tekla_clash_check` | รันได้ทันที ไม่เปลี่ยนโมเดล (`tekla_select_objects` เปลี่ยนแค่การเลือกในหน้าจอ, `tekla_clash_check` เปลี่ยน selection ชั่วคราวแล้วคืนให้, `tekla_export_data` / `tekla_run_report` สร้างไฟล์ใหม่ ไม่เขียนทับ) |
+| WRITE | 25 ตัว: สร้าง (รวม rebar set, modifier และ set addition) / แก้ / ย้าย / คัดลอก / assembly / work plane / save / numbering / drawing (สร้าง แก้ title issue update ใส่ text ปิด) | ต้อง preview → อนุมัติ → apply |
 | DESTRUCTIVE | `tekla_delete_objects`, `tekla_delete_drawings`, `tekla_batch_execute` (ทั้ง batch ใช้ token เดียว; preview แสดงทุกขั้น ขั้นที่อ้างผลขั้นก่อนแสดงเป็น deferred; apply หยุดที่ขั้นแรกที่ล้มหรืออ่านค่ากลับไม่ตรง ขั้นที่ทำแล้วไม่ undo; audit 1 รายการต่อ batch พร้อมผลทุกขั้น) | เหมือน WRITE และ preview ต้องแสดงรายการทุกชิ้นที่จะถูกลบ |
 
 ## ขั้นตอน preview → apply
@@ -35,7 +35,11 @@ Tekla Open API **ไม่มี undo** ทุกการเปลี่ยน�
 ## ขีดจำกัด
 
 - เปลี่ยน / ย้าย / คัดลอก / ลบ ได้สูงสุด 500 ชิ้นต่อครั้ง
-- ลบชิ้น part แล้ว bolt / weld / rebar ที่ติดอยู่อาจถูก Tekla ลบตามไปด้วย preview แสดงรายการเหล่านี้แยกไว้
+- ลบชิ้น part แล้ว bolt / weld / rebar / rebar set (พร้อมเหล็กที่ set สร้าง, modifier และ addition) ที่ติดอยู่อาจถูก Tekla ลบตามไปด้วย preview แสดงรายการเหล่านี้แยกไว้
+- เหล็กที่ rebar set สร้างขึ้นแก้หรือลบทีละเส้นไม่ได้ (tool ปฏิเสธ) ให้แก้ที่ set หรือใช้ `tekla_create_rebar_property_modifier`
+- rebar set: cover, spacing, offset, hook, lap รับจากผู้เรียกเท่านั้น โปรแกรมไม่ใส่ค่ามาตรฐานให้ หลัง apply วัด cover จากเหล็กที่ Tekla สร้าง ถ้าคลาดเกิน 0.2 มม. แก้ให้ 1 ครั้ง แล้ววัดซ้ำ คลาดเกิน 1 มม. รายงานใน `verification`
+- Open API อ่าน `layer_order_number` และ spacing zone ของ set กลับไม่ได้ จึงไม่ได้เทียบสองค่านี้ แต่ตรวจจำนวนเหล็กและ cover จากเหล็กจริงแทน
+- cover ของ `tekla_create_rebar_set_addition` วัดและรายงานอย่างเดียว ไม่แก้อัตโนมัติ (`Modify` ของ addition ให้ผลผิด)
 - tool ทุกตัวใช้พิกัด global เสมอ (mm) ไม่ขึ้นกับ work plane ใน Tekla
 
 ## Read-only mode

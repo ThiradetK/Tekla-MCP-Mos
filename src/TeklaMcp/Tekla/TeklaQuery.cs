@@ -333,8 +333,15 @@ namespace TeklaMcp.Tekla
             else en = m.GetModelObjectSelector().GetAllObjectsWithType(types);
 
             bool checkType = selection || a["bbox"] is JObject;
+            // Spike S9: bbox/selection return the RebarSet, not its bars; "rebar" must still include the generated bars.
+            bool expandSets = checkType && types.Contains(typeof(TSM.Reinforcement));
+            var seen = new HashSet<Guid>();
             foreach (var o in Each(en))
-                if (!checkType || types.Length == 0 || types.Any(t => t.IsInstanceOfType(o))) yield return o;
+            {
+                if (expandSets && o is TSM.RebarSet rs)
+                    foreach (var bar in Each(rs.GetReinforcements())) if (seen.Add(bar.Identifier.GUID)) yield return bar;
+                if ((!checkType || types.Length == 0 || types.Any(t => t.IsInstanceOfType(o))) && seen.Add(o.Identifier.GUID)) yield return o;
+            }
         }
 
         private static bool Matches(TSM.ModelObject o, JObject row, JObject f)

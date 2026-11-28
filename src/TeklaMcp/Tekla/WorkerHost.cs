@@ -67,6 +67,7 @@ namespace TeklaMcp.Tekla
                     case "workplane": result = query.Workplane(args); break;
                     case "catalog": result = query.Catalog(args); break;
                     case "run_report": result = query.RunReport(args); break;
+                    case "rebar_details": result = write.Rebar.Details(args); break;
                     case "write":
                         string action = (string)args["action"] ?? "";
                         result = action.StartsWith("drawing_") || action == "numbering" ? drawing.Write(args) : write.Run(args);

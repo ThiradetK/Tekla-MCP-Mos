@@ -1,4 +1,4 @@
-// Phase 0 API spike. Not shipped.
+﻿// Phase 0 API spike. Not shipped.
 // 1) Compiles against NuGet 2026.0.3 using the members planned for Phase 1-3 (ApiSurface is never called).
 // 2) At runtime: resolves Tekla DLLs from the local install and checks the connection (read-only).
 using System;
@@ -25,6 +25,12 @@ internal static class Program
         AppDomain.CurrentDomain.AssemblyResolve += Resolve;
         if (args.Length >= 2 && args[0] == "options") return Options(args);
         if (args.Length >= 2 && args[0] == "profile") return ProfileProbe(args);
+        if (args.Length >= 1 && args[0] == "probe15")
+        {
+            var realOut = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+            Console.SetOut(Console.Error);
+            try { return RunProbe15(realOut, args.Length > 1 ? args[1] : ""); } catch (Exception ex) { realOut.WriteLine("Error: " + ex); return 1; }
+        }
         if (args.Length == 1 && args[0] == "probe14")
         {
             var realOut = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
@@ -113,6 +119,10 @@ internal static class Program
         }
         return Run();
     }
+
+    // Probe15 has Tekla types in its generic constraints: keep it out of Main's JIT.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static int RunProbe15(TextWriter o, string mode) => mode == "followup" ? Probe15.Followup(o) : mode == "offsets" ? Probe15.Offsets(o) : mode == "readback" ? Probe15.Readback(o) : mode == "modify" ? Probe15.ModifySafe(o) : Probe15.Run(o);
 
     // Kept in a separate method so Tekla types are only JIT-loaded after the resolver is attached.
     private static int Run()
@@ -240,3 +250,8 @@ internal static class Program
         bool b = false; Tekla.Structures.TeklaStructuresSettings.GetAdvancedOption("XS_X", ref b);
     }
 }
+
+
+
+
+

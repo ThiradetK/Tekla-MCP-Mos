@@ -100,6 +100,19 @@ namespace TeklaMcp.Tools.Query
                 a => { Count(a["guids"], 1, 500, "guids"); Count(a["names"], 1, 30, "names"); return a; },
                 r => "Read properties for " + ((JArray)r["items"]).Count + " object(s)" + NotFound(r) + ".");
 
+            yield return new WorkerTool(w, "tekla_get_rebar_details", "Get rebar details",
+                "Details of a rebar set (properties, leg faces with measured cover, guidelines and spacing, modifiers, additions, totals of the generated bars), " +
+                "a rebar modifier, a rebar set addition, or a single rebar / rebar group (quantities, owning set, bar geometry). " +
+                "Set include_bar_geometry for bar polylines (paged by bar_limit)." + Global,
+                S.Object(new JObject
+                {
+                    ["guid"] = S.String("GUID of a rebar set, rebar modifier, rebar set addition or rebar."),
+                    ["include_bar_geometry"] = S.Boolean("Add bar polylines (points_mm, diameter_mm) for a set. Default false."),
+                    ["bar_limit"] = S.Integer("Max bar polylines, 1-500. Default 50.", 1, 500)
+                }, "guid"),
+                "rebar_details", null,
+                r => r["type"] + " " + r["guid"] + (r["bars"] != null ? ": " + r["bars"]["number_of_bars"] + " bar(s), " + r["bars"]["weight_kg"] + " kg." : "."));
+
             yield return new WorkerTool(w, "tekla_list_catalog", "List catalog items",
                 "List profiles, materials, bolts or rebar sizes available in the current Tekla environment (SE_Asia), with wildcard name filter and paging. " +
                 "Use it to check a profile/material name before creating objects.",

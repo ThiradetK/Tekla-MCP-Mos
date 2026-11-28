@@ -1,4 +1,4 @@
-using System.Linq;
+﻿using System.Linq;
 using Newtonsoft.Json.Linq;
 using TeklaMcp.Core;
 using TeklaMcp.Tekla;
@@ -31,7 +31,7 @@ namespace TeklaMcp.Tests
         public void WriteTools_AreTwoStepAndNamed()
         {
             var tools = WriteTools.Create(null).ToList();
-            Assert.Equal(15, tools.Count);
+            Assert.Equal(19, tools.Count);
             Assert.All(tools, t =>
             {
                 Assert.StartsWith("tekla_", t.Name);

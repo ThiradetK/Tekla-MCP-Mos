@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -24,7 +24,8 @@ namespace TeklaMcp.Tools.Modify
         internal static readonly HashSet<string> CreatingTools = new HashSet<string>
         {
             "tekla_create_beam", "tekla_create_column", "tekla_create_plate", "tekla_create_bolts", "tekla_create_weld",
-            "tekla_create_rebar", "tekla_create_grid", "tekla_copy_objects"
+            "tekla_create_rebar", "tekla_create_rebar_end_detail", "tekla_create_rebar_splitter", "tekla_create_rebar_property_modifier",
+            "tekla_create_rebar_set_addition", "tekla_create_grid", "tekla_copy_objects"
         };
 
         // Steps that act on the objects listed in "guids".

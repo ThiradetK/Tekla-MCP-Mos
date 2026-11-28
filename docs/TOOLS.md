@@ -1,6 +1,6 @@
 # Tools
 
-Generated from the server's `tools/list` (TeklaMcp 0.1.0, 45 tools). Units: mm, kg, degrees; coordinates are global.
+Generated from the server's `tools/list` (TeklaMcp 0.1.0, 50 tools). Units: mm, kg, degrees; coordinates are global.
 
 Every WRITE / DESTRUCTIVE tool also takes `mode` (`"preview"` | `"apply"`, required) and `confirm_token` (required for apply). See [SAFETY.md](SAFETY.md).
 
@@ -43,10 +43,20 @@ Every WRITE / DESTRUCTIVE tool also takes `mode` (`"preview"` | `"apply"`, requi
 | `tekla_create_plate` | WRITE | Create a contour plate from 3+ corner points; profile gives the thickness (e.g. "PL20"). | `profile`*, `material`*, `name`, `class`, `finish`, `position`, `uda`, `contour_mm`* |
 | `tekla_create_bolts` | WRITE | Create a bolt group connecting parts. kind=array: dist_x_mm/dist_y_mm are spacings (Tekla bolt array); xy_list: one x/y pair per bolt; circle: number_of_bolts + diameter_mm. Bolt standard and size are checked against the bolt catalog. Defaults: bolt and nut on, washers off, holes in all parts. | `kind`*, `part_to_bolt_to_guid`*, `part_to_be_bolted_guid`, `first_point_mm`*, `second_point_mm`*, `bolt_standard`*, `bolt_size_mm`*, `dist_x_mm`, `dist_y_mm`, `number_of_bolts`, `diameter_mm`, `tolerance_mm`, `bolt`, `nut`, `washers` |
 | `tekla_create_weld` | WRITE | Create a weld between a main part and a secondary part. Weld types: fillet, bevel_groove_single_v_butt, square_groove_square_butt, plug, ... (Tekla WeldTypeEnum names without WELD_TYPE_). | `main_part_guid`*, `secondary_part_guid`*, `size_above_mm`*, `type_above`, `size_below_mm`, `type_below`, `shop_weld` |
-| `tekla_create_rebar` | WRITE | Create a single rebar or a rebar group in a concrete part. points_mm is the bar shape polygon. For a group the shape is distributed from start_mm to end_mm at target spacing_mm. Grade + size are checked against the rebar catalog (e.g. SD40 16, SR24 9). | `kind`*, `father_part_guid`*, `points_mm`*, `grade`*, `size`*, `name`, `class`, `start_mm`, `end_mm`, `spacing_mm` |
+| `tekla_create_rebar` | WRITE | Create reinforcement in a concrete part. kind=set (default): a Tekla rebar set from leg_faces + guidelines; Tekla generates the bars on commit, and the cover of each leg face is measured from the bars and corrected to cover_mm. Bar ends stop at Tekla's own end cover (not set by this tool). kind=single / group: points_mm is the bar shape polygon; a group is distributed from start_mm to end_mm at target spacing_mm. Grade + size are checked against the rebar catalog. Cover, spacing, offsets and hooks come only from the caller. | `kind`, `leg_faces`, `guidelines`, `layer_order_number`, `close_shape`, `father_part_guid`*, `points_mm`, `grade`*, `size`*, `name`, `class`, `start_mm`, `end_mm`, `spacing_mm` |
 | `tekla_create_grid` | WRITE | Create a grid. Coordinates use Tekla grid syntax (first value absolute, then spacings, n*spacing allowed), e.g. coordinate_x "0 4*6000", label_x "A B C D E". | `coordinate_x`*, `coordinate_y`*, `coordinate_z`*, `label_x`*, `label_y`*, `label_z`*, `origin_mm`, `name` |
 | `tekla_create_assembly` | WRITE | Build an assembly: the main part's assembly receives the given parts as secondaries (optionally renamed). | `main_part_guid`*, `secondary_part_guids`*, `name` |
 | `tekla_add_to_assembly` | WRITE | Add parts as secondaries to an existing assembly (given by the assembly GUID or any part in it). | `target_guid`*, `part_guids`* |
+
+## Rebar
+
+| Tool | Level | What it does | Parameters (* = required) |
+|---|---|---|---|
+| `tekla_create_rebar_end_detail` | WRITE | Add an end detail modifier (hook, cranking or threading) to the bar ends of a rebar set that the curve crosses. Standard hook shapes use Tekla's own dimensions; give angle/radius/length with custom_hook. Values not given are left to Tekla. | `rebar_set_guid`*, `curve_mm`*, `bars_affected`, `first_affected_bar`, `hook`, `cranking`, `threading` |
+| `tekla_create_rebar_splitter` | WRITE | Split the bars of a rebar set where the curve crosses them, with a lap or a crank. | `rebar_set_guid`*, `curve_mm`*, `bars_affected`, `first_affected_bar`, `split_type`*, `lapping`, `cranking`, `split_offset_mm`, `stagger_type`, `stagger_offset_mm` |
+| `tekla_create_rebar_property_modifier` | WRITE | Change name, grade, size or class of the bars of a rebar set that the curve crosses. Grade + size are checked against the rebar catalog. | `rebar_set_guid`*, `curve_mm`*, `bars_affected`, `first_affected_bar`, `properties`*, `grouping_type` |
+| `tekla_create_rebar_set_addition` | WRITE | Add leg faces to an existing rebar set: extra bar legs at the bar ends (a face across the bar ends, not parallel to the bars). Each face's cover is measured after apply and reported (not corrected: Tekla modifies additions wrongly). | `rebar_set_guid`*, `leg_faces`* |
+| `tekla_get_rebar_details` | READ | Details of a rebar set (properties, leg faces with measured cover, guidelines and spacing, modifiers, additions, totals of the generated bars), a rebar modifier, a rebar set addition, or a single rebar / rebar group (quantities, owning set, bar geometry). Set include_bar_geometry for bar polylines (paged by bar_limit). Coordinates are global, in mm. | `guid`*, `include_bar_geometry`, `bar_limit` |
 
 ## Validation
 
@@ -83,9 +93,9 @@ Every WRITE / DESTRUCTIVE tool also takes `mode` (`"preview"` | `"apply"`, requi
 
 | Tool | Level | What it does | Parameters (* = required) |
 |---|---|---|---|
-| `tekla_modify_objects` | WRITE | Change attributes of objects by GUID (max 500). Parts: profile, material, name, class, finish, position. Rebar: size, grade, name, class. Any object: uda. The preview shows from -> to for every object. | `guids`*, `set`* |
+| `tekla_modify_objects` | WRITE | Change attributes of objects by GUID (max 500). Parts: profile, material, name, class, finish, position. Rebar and rebar sets: size, grade, name, class (bars generated by a set are refused: change the set or add a property modifier). Any object: uda. The preview shows from -> to for every object. | `guids`*, `set`* |
 | `tekla_move_objects` | WRITE | Move objects by a vector (global mm). Max 500 objects. | `guids`*, `vector_mm`* |
 | `tekla_copy_objects` | WRITE | Copy objects by a vector (global mm); count > 1 makes repeated copies at 1x, 2x, ... the vector. Returns the new GUIDs. | `guids`*, `vector_mm`*, `count` |
-| `tekla_delete_objects` | DESTRUCTIVE | Delete objects by GUID (max 500). Bolts, welds and rebar attached to deleted parts may be deleted too; the preview lists them. | `guids`* |
+| `tekla_delete_objects` | DESTRUCTIVE | Delete objects by GUID (max 500). Bolts, welds, rebar and rebar sets (with their bars, modifiers and additions) attached to deleted parts or sets may be deleted too; the preview lists them. Bars generated by a set cannot be deleted alone. | `guids`* |
 | `tekla_batch_execute` | DESTRUCTIVE | Run up to 100 model write steps (create beam/column/plate/bolts/weld/rebar/grid, assemblies, modify, move, copy, delete) with ONE preview and ONE confirm_token. Later steps can use objects created by earlier steps via "{{stepN.guid}}" / "{{stepN.guids[K]}}"; such steps are only argument-checked in the preview (marked deferred). Apply runs the steps in order and STOPS at the first error or read-back mismatch; completed steps stay (no undo). Treated as DESTRUCTIVE: the preview lists every step and every object to be deleted. | `steps`* |
 
