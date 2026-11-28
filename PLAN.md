@@ -1,6 +1,6 @@
-﻿# Tekla Structures MCP Server — โครงสร้างและแผนงาน (v0.3)
+# Tekla Structures MCP Server — โครงสร้างและแผนงาน (v0.3)
 
-สถานะ: **รอบแรกเสร็จ (Phase 0–3, 7a, 8)**; **รอบสองเสร็จ (Phase 4, 5, 6, 7b)** (2026-11-26)
+สถานะ: **รอบแรกเสร็จ (Phase 0–3, 7a, 8)**; **รอบสองเสร็จ (Phase 4, 5, 6, 7b)** (2026-11-26); **รอบสาม (Phase 9–16): อนุมัติแผน, Phase 9 กำลังทำ** (2026-11-28, §10)
 เป้าหมาย: Tekla Structures 2026 (Open API NuGet 2026.0.3, .NET Framework 4.8)
 Environment: SE_Asia
 Client: Claude Desktop + Claude Code (server ตัวเดียวกัน)
@@ -218,6 +218,9 @@ Flow 2 ขั้น:
 | D13 | PDF ของ drawing | `PrintDrawing` ผ่าน API ไม่เขียนไฟล์ (Educational) → ผู้ใช้เลือกใช้ macro ผ่าน UI: Document manager → Print (WPF macro) |
 | D14 | IFC2x3 | ใช้ `CreateIFC2x3Export` (API IFC4 ที่ระบุเวอร์ชัน 2x3 ยังได้ IFC4) |
 | D15 | Batch (7b) | `tekla_batch_execute`: เฉพาะ tool เขียนโมเดล (create/assembly/modify/move/copy/delete); อ้างผลขั้นก่อนได้ (`{{stepN.guid}}`); apply ล้มกลางทาง → หยุด เก็บขั้นที่ทำแล้ว ไม่ undo; สูงสุด 100 ขั้น; preview + confirm_token เดียวทั้ง batch |
+| D16 | รอบสาม (2026-11-28) | อนุมัติแผน Phase 9–16 (§10); แต่ละ phase ยังต้องรายงาน + รออนุมัติ |
+| D17 | CastUnitType | ชิ้น RC ที่สร้างใหม่ใช้ `CAST_IN_PLACE` เป็นค่าเริ่มต้น (ผู้เรียกเปลี่ยนได้) |
+| D18 | Drawing revision | ตัดออกจาก Phase 14 (ไม่มี API สาธารณะ) |
 
 ## 9. ความเสี่ยง
 
@@ -226,4 +229,135 @@ Flow 2 ขั้น:
 - ไม่มี undo ผ่าน API → พึ่ง preview + save ก่อนแก้
 - ไม่มี cert → บางองค์กรอาจบล็อกการติดตั้ง exe ที่ไม่เซ็น
 
+## 10. รอบสาม (Phase 9–16): อนุมัติ 2026-11-28 (D16–D18)
 
+รอบนี้ยังไม่มีโค้ด tool ทุกรายการด้านล่างตรวจด้วย reflection กับ DLL ของ Tekla 2026 ในเครื่อง ซึ่งเป็นรุ่นเดียวกับ NuGet 2026.0.3: `bin\Net48Runtime\Tekla.Structures.dll`, `bin\Tekla.Structures.Model.dll`, `bin\Tekla.Structures.Drawing.dll` และ `bin\Tekla.Structures.Catalogs.dll`
+
+สัญลักษณ์:
+- ✅ พบตามชื่อในสเปก
+- ⚠️ พบ แต่ชื่อหรือตำแหน่งต่างจากสเปก
+- ❌ ไม่มีใน API
+- 🧪 ต้อง spike ก่อนออกแบบ tool
+
+### 10.1 ผลตรวจ API
+
+**Phase 9: Rebar Set**
+- ✅ `RebarSet` มีครบ: ctor(), `RebarProperties`, `LegFaces`, `Guidelines`, `LayerOrderNumber`, `FatherPart`, `BarOrientation` (LineSegment), `CloseShape`, `Insert/Modify/Delete/Select`, `GetReinforcements`, `GetRebarLegSurfaces`, `GetRebarModifiers`, `GetRebarSetAdditions`, `FrozenState` (`FrozenStateEnum`: NOT_FROZEN, FULLY_FROZEN, PARTIALLY_FROZEN)
+- ⚠️ `RebarSet` ไม่มี `GetRebarGeometries`, `GetNumberOfRebars`, Name, Grade, Size และ Class
+  - Name, Grade, Size, Class, BendingRadius และ NumberingSeries อยู่ใน `RebarSet.RebarProperties`
+  - geometry และจำนวนเหล็กต้องรวมจากเหล็กลูกที่ `GetReinforcements()` คืนมา เหล็กลูกเป็น `Reinforcement` ซึ่งมี `GetRebarGeometries` และ `GetNumberOfRebars`
+  - `SingleRebar.GetRebarSet()` ชี้กลับไปหา set ได้
+- ✅ `RebarLegFace`: ctor()/ctor(Contour), `Contour`, `Reversed`, `AdditonalOffset` (API สะกดแบบนี้จริง), `LayerOrderNumber`
+- ✅ `RebarLegSurfaceObject` (สิ่งที่ `GetRebarLegSurfaces` คืนมา): `AdditionalOffset`, `Offset`, `OffsetType`, `LayerNumber`, `Frozen`, `RebarSet`, `Modify`
+- ✅ `RebarGuideline`: `Curve` (Contour), `Spacing`, `Id`
+- ✅ `RebarSpacing`: `Zones`, `StartOffset`, `EndOffset`, `StartOffsetType`, `EndOffsetType` (`OffsetEnum`), `InheritFromPrimary`
+  - ⚠️ `Offset` และ `SpacingType` เป็น nested type ไม่ใช่ property
+- ✅ `RebarSpacingZone`: `Spacing`, `SpacingType` (`SpacingEnum`), `Length`, `LengthType`, `NumberOfSpaces`, `NumberOfSpacesType`
+- ✅ `RebarEndDetailModifier`: `Father` (RebarSet), `Curve`, `RebarHook`, `RebarCranking`, `RebarThreading` (สามตัวหลังเป็นชนิด *Nullable*)
+- ✅ `RebarSplitter`: `Lapping`, `Cranking`, `SplitType`, `SplitOffset`, `StaggerType`, `StaggerOffset`, `BarsAffected`, `GetAffectedBars`
+- ✅ `RebarLapping`: `LappingType`, `LapLength`, `LapSide`, `LapPlacement`
+- ⚠️ `RebarCranking` ไม่มี `CrankDistance` และ `CrankOffset`
+  - ชื่อจริงคือ `CrankedDistance` และ `CrankedOffset`
+  - property อื่น: `CrankedRatio`, `CrankedLengthType`, `CrankRotation`, `CrankSide`, `CrankStraightLength`, `CrankingType`
+- ✅ `RebarPropertyModifier`: `RebarProperties` (Nullable), `GroupingType`, `BarsAffected`, `Curve`, `Father`
+- ✅ `BaseRebarModifier` เป็นคลาสฐานของ modifier ทั้งสามตัว: `Curve`, `Father`, `BarsAffected`, `FirstAffectedBar`, `FollowEdges`
+- ✅ `RebarSetAddition`: `Father`, `LegFaces`, `Insert`
+- 🧪 Spike S9 ต้องตอบ:
+  1. set รับ cover จาก part หรือไม่
+  2. เหล็กลูกเกิดทันทีหลัง `CommitChanges` หรือไม่ และจำนวนตรงกับ UI หรือไม่
+  3. รูปแบบมาตรฐานสร้างได้หรือไม่: เหล็กยืนเสา, ปลอก, เหล็กบนและล่างของคาน, ตะแกรงพื้นและผนัง, ตะแกรงฐานราก
+
+**Phase 10: Part, polybeam, transform, project info**
+- ✅ `Part.CastUnitType` (`CastUnitTypeEnum`: PRECAST = 0, CAST_IN_PLACE), `PartNumber`, `AssemblyNumber` (NumberingSeries: Prefix, StartNumber), `PourPhase` (int)
+- ✅ `ModelObject.SetPhase(Phase)` / `GetPhase(out Phase)`, `Model.GetPhases()`
+- ✅ `Beam.StartPointOffset` / `EndPointOffset` (Offset: Dx, Dy, Dz)
+- ✅ `PolyBeam` (ctor, ctor(PolyBeamTypeEnum), `AddContourPoint`, `Contour`), `ContourPoint(Point, Chamfer)`, `Chamfer` (Type, X, Y, DZ1, DZ2; มี 8 ชนิด)
+- ✅ หมุนด้วย `Operation.MoveObject/CopyObject(obj, CoordinateSystem, CoordinateSystem)` และมิเรอร์ด้วย `MoveObjectMirror/CopyObjectMirror(obj, x, y, angle)`
+- ⚠️ `ProjectInfo`
+  - ไม่มี ctor สาธารณะ → ใช้ `Model.GetProjectInfo()`
+  - ไม่มี `Number` → ใช้ `ProjectNumber`
+  - property ที่มี: Name, Builder, Object, Address, Designer, Description, StartDate, EndDate, Info1, Info2, Location, Town, Region, Country, PostalCode, PostalBox
+  - มี `Modify` และ get/set user property
+- ✅ `Grid.Modify`, `CoordinateX/Y/Z`, `LabelX/Y/Z`, `Origin`
+- 🧪 **เร่งด่วน**: โค้ดปัจจุบันไม่ได้ตั้ง `CastUnitType` และค่าเริ่มต้นของ enum คือ PRECAST จึงเป็นไปได้ว่าชิ้น RC ที่ MCP สร้างเป็น PRECAST ทั้งหมด ต้องอ่านค่าจากโมเดลจริงเพื่อยืนยัน
+
+**Phase 11: rebar group, single, mesh, splice**
+- ✅ `Reinforcement`: `OnPlaneOffsets`, `FromPlaneOffset`, `StartPointOffsetType/Value`, `EndPointOffsetType/Value` (`RebarOffsetTypeEnum`: COVER_THICKNESS, LEG_LENGTH), `NumberingSeries`, `GetRebarGeometries`, `GetRebarComplexGeometries`, `GetNumberOfRebars`, `GetSolid`, `IsGeometryValid`
+- ⚠️ `StartHook/EndHook` และ `StartFromPlaneOffset/EndFromPlaneOffset` ไม่ได้อยู่ใน `Reinforcement` แต่อยู่ใน `BaseRebarGroup`, `SingleRebar` และ `RebarMesh`
+- ✅ `RebarHookData`: Shape (NO_HOOK, 90, 135, 180, CUSTOM), Angle, Length, Radius
+- ✅ `RebarGroup.ExcludeType`, `Spacings`, `SpacingType`, `StirrupType`
+- ⚠️ `RebarMesh` ไม่มี `LongitudinalSpacing` และ `CrossSpacing`
+  - ใช้ `LongitudinalDistances` / `CrossDistances` คู่กับ `LongitudinalSpacingMethod` แทน
+  - property อื่น: `Polygon`, `LongitudinalSize`, `CrossSize`, `MeshType`, `CatalogName`, overhang 4 ค่า, `CrossBarLocation`, `Length`, `Width`, hooks, from-plane offsets
+  - catalog ของ mesh: `CatalogHandler.GetMeshItems()`
+- ✅ `RebarSplice`: ctor(RebarGroup, RebarGroup), `RebarGroup1/2`, `Type`, `LapLength`, `Offset`, `BarPositions`
+- ✅ `tekla_check_rebar` คำนวณจาก `GetRebarGeometries` และ `Part.GetSolid()` ได้ (ไม่มี API ตรวจ cover สำเร็จรูป)
+  - 🧪 ต้องทดสอบความแม่นของการวัด cover จาก solid
+
+**Phase 12: รายละเอียดชิ้น**
+- ✅ `BooleanPart` (`Father`, `SetOperativePart`, `Type`: ADD/CUT/WELDPREP), `CutPlane` (`Father`, `Plane`), `Fitting` (`Father`, `Plane`), `EdgeChamfer` (FirstEnd, SecondEnd, Chamfer, FirstBevelDimension), `Part.GetBooleans()`
+- ✅ chamfer ของ plate คือ `Chamfer` บน `ContourPoint` ของ `ContourPlate.Contour`
+- ✅ `Assembly.Remove(ModelObject)`, `SetMainPart`, `GetSecondaries`
+- ⚠️ `Assembly` ไม่มี property `AssemblyType` → ใช้ `GetAssemblyType()` (PRECAST/IN_SITU/STEEL/…)
+
+**Phase 13: components, bolts, welds**
+- ✅ `Component`: ctor(ComponentInput), Name, Number, `LoadAttributesFromFile`, `SetAttribute`, `GetAttribute`, `GetComponentInput`, `SetComponentInput`, `GetChildren`
+- ✅ `ComponentInput`: `AddInputObject`, `AddOneInputPosition`, `AddTwoInputPositions`, `AddInputPolygon`
+- ✅ `Detail` (`SetPrimaryObject`, `SetReferencePoint`) และ `Seam` (`SetPrimaryObject`, `SetInputPositions`)
+- ⚠️ `Connection` ไม่มี property `PrimaryObject/SecondaryObjects`
+  - ใช้ method `SetPrimaryObject`, `SetSecondaryObject(s)`, `GetPrimaryObject`, `GetSecondaryObjects` แทน
+  - มี `UpVector`, `AutoDirectionType`, `Status`, `Code`, `Class`
+- ⚠️ `BaseComponent` ไม่มี `GetStringAttribute` → ใช้ `GetAttribute(name, out string|int|double)` ซึ่งอ่านได้เฉพาะชื่อ attribute ที่รู้อยู่แล้ว (ไม่มี API สำหรับ list ชื่อ attribute)
+- ✅ catalog: `CatalogHandler.GetComponentItems()` คืน `ComponentItem` (Name, UIName, Number, Type: CONNECTION/COMPONENT/SEAM/DETAIL/…, AttributeFileExtension)
+- ✅ `BoltGroup.Modify` พร้อมฟิลด์ BoltStandard, BoltSize, Length, Tolerance, Bolt/Nut/Washer/Hole, ThreadInMaterial, CutLength, BoltPositions
+- ✅ `BaseWeld.Modify` พร้อมฟิลด์ SizeAbove, TypeAbove, ShopWeld, LengthAbove, AroundWeld, Placement
+- 🧪 Spike S13 ต้องตอบ:
+  1. รายชื่อ component และไฟล์ attribute ที่มีใน SE_Asia
+  2. `Insert` คืนอะไรเมื่อ input ผิด
+  3. component สร้างวัตถุลูกทันทีหลัง commit หรือไม่
+
+**Phase 14: drawing**
+- ✅ `ViewBase.GetAllObjects/GetObjects/GetModelObjects(Identifier)`, `DrawingObject.GetRelatedObjects/Modify/Delete`, `Drawing.ModelObject.ModelIdentifier`
+- ✅ `View.CreateFrontView/CreateTopView/CreateSectionView/CreateDetailView/Create3dView/CreateModelView`, `View.Attributes` (`ViewAttributes.Scale`, `Shortening`, `LoadAttributes`)
+- ✅ `StraightDimensionSetHandler.CreateDimensionSet` (3 overload), `StraightDimensionSet.Distance/Modify/Delete`
+- ✅ `Mark(ModelObject)` + `MarkAttributes.Content/Frame/LoadAttributes`, `MarkSet`, `PropertyElement`, `TextElement`, `ContainerElement`
+- ✅ `Drawing.PlaceViews()`, `Drawing.Layout` (`LayoutAttributes.SheetSize`, `SizeDefinitionMode`, `LoadAttributes`) และ get/set UDA ของ drawing
+- ❌ `LayoutAttributes.Table/TableLayout` ไม่มี → แก้ layout ได้แค่ `LoadAttributes(file)` กับ SheetSize
+- ❌ drawing revision ไม่มี API สาธารณะ (มีแค่ `DrawingInternal.RevisionMark` ซึ่งเป็น internal) → ต้องใช้ macro หรือตัดออก
+- 🧪 Spike S14: คำสั่งไหนต้องเปิด drawing ก่อน และค่าที่เขียนยังอยู่หลัง save + reopen หรือไม่ (วิธีเดียวกับ probe6 ใน Phase 5)
+
+**Phase 15: validate, clash, export, quantity**
+- ✅ ข้อมูลที่ validate ต้องใช้ (rebar mark, ชิ้นซ้ำ, `CastUnitType`) อ่านได้ด้วย API ที่ใช้อยู่แล้ว
+- ❌ `ClashCheckHandler.RunClashCheckWithOptions` ไม่มีตัวเลือก rebar/bolt (มีแค่ reference model, components, min distance, between parts)
+  - 🧪 ทดสอบว่าถ้าเลือก rebar/bolt ใน view แล้ว clash check จะรวมให้หรือไม่
+  - ทางเลือก: คำนวณเองจาก `GetRebarGeometries` และ `GetSolid`
+- ✅ rebar schedule และ drawing list ทำได้จาก API ที่ใช้อยู่แล้ว
+- 🧪 พื้นที่แบบหล่อ: ยังไม่พบ report property ที่ยืนยันแล้ว ต้องหาชื่อ property หรือคำนวณจาก solid
+- ❌ numbering settings ไม่มี API (มีแค่ `IsNumberingUpToDate*` และ `IsNumberingAllowed`)
+  - 🧪 ลองผ่าน macro หรือไฟล์ settings
+
+**Phase 16: SKP, output path, DWG settings**
+- ❌ SKP ไม่มี API (`Operation` export ได้แค่ IFC, DGNv8, NC, MIS, web model)
+  - 🧪 ลอง macro ของหน้าต่าง export SketchUp
+- ✅ output path และการห้ามเขียนทับเป็นโค้ดฝั่ง server (`TableExport.ResolveFolder`)
+- 🧪 การเลือกไฟล์ settings ของ DWG/DXF ในหน้าต่าง export (Automation ID อยู่ใน `DrawingExport.UIFeature.dll`)
+
+### 10.2 ลำดับงานและความเสี่ยง
+
+| Phase | ขั้นแรก | งานหลัก | ความเสี่ยง |
+|---|---|---|---|
+| 9 | spike S9: set, เหล็กลูก, cover, 6 รูปแบบ | `kind` default `set`; tool modifier/addition 4 ตัว; `tekla_get_rebar_details`; modify/move/copy/delete/quantity/export รองรับ set | สูง: เป็นครั้งแรกที่สร้าง set ผ่าน API; ถ้าเหล็กลูกไม่เกิดหลัง commit จะ read-back ไม่ได้; ปริมาณอาจนับซ้ำ (set + เหล็กลูก) |
+| 10 | spike S10: CastUnitType ของชิ้นที่ MCP สร้างไปแล้ว | ฟิลด์ของ part; polybeam; แก้ geometry และ grid; transform; project info | กลาง: ถ้าเปลี่ยนค่าเริ่มต้นของ CastUnitType จะกระทบผู้ใช้เดิม ต้องให้ผู้ใช้เลือก |
+| 11 | ไม่มี | ฟิลด์ของ group/single; mesh; splice; `tekla_check_rebar`; แก้ read-back ของ create เดิมให้เทียบทุกค่า | กลาง: วัด cover จาก solid ได้เฉพาะกรณีง่าย |
+| 12 | ไม่มี | cut, fitting, chamfer, part features, ถอดชิ้นออกจาก assembly | ต่ำ |
+| 13 | spike S13: รายชื่อ component และ attribute ใน SE_Asia | สร้าง/อ่าน component; แก้ bolt, weld, component | กลาง: ไม่มี API list ชื่อ attribute; ผลลัพธ์ขึ้นกับ plugin ของ component |
+| 14 | spike S14: open/save/reopen | drawing objects, marks, views, dimensions, arrange | สูง: หลายคำสั่งอาจต้องเปิด drawing (ช้าและชนกับงานผู้ใช้); revision ไม่มี API |
+| 15 | spike S15: clash rebar/bolt, แบบหล่อ, numbering settings | ขยาย validate, clash, export, quantity | กลาง |
+| 16 | spike S16: SKP ผ่าน macro | SKP; output path; settings ของ DWG | สูง: SKP อาจทำไม่ได้เลย |
+
+กติกาที่ใช้ทุก phase:
+- ขั้นตอน: commit ก่อนเริ่ม → build → unit test → integration test บนโมเดลสำเนา (ขออนุญาตก่อน apply) → อัปเดต `docs/TOOLS.md` และ `docs/SAFETY.md` → รายงาน → รออนุมัติ
+- ต้องถามก่อน push ทุกครั้ง
+- tool เขียนโมเดลใหม่ทุกตัวใช้ใน `tekla_batch_execute` ได้ ตัวที่สร้างวัตถุใหม่ต้องอยู่ใน `CreatingTools` เพื่อให้อ้าง `{{stepN.guid}}` ได้
+- cover, hook, spacing และ lap รับจากผู้เรียกเท่านั้น ไม่ฝังค่ามาตรฐานในโค้ด
+- E1–E5 ไม่ทำจนกว่าผู้ใช้สั่ง
