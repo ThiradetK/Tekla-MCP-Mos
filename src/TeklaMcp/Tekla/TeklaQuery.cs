@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -396,6 +396,7 @@ namespace TeklaMcp.Tekla
                     // Tekla reports group by the PROFILE report property, which can differ from the entered profile (e.g. "800*800" -> "800x200").
                     r["report_profile"] = Str(o, "PROFILE") ?? p.Profile.ProfileString;
                     r["assembly_pos"] = Str(o, "ASSEMBLY_POS"); r["part_pos"] = Str(o, "PART_POS");
+                    r["cast_unit_type"] = p.CastUnitType == TSM.Part.CastUnitTypeEnum.PRECAST ? "precast" : "cast_in_place";
                     if (p is TSM.Beam b) { r["start_mm"] = P(b.StartPoint); r["end_mm"] = P(b.EndPoint); }
                     break;
                 case TSM.Reinforcement re:

@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using TeklaMcp.Core;
@@ -112,6 +112,11 @@ namespace TeklaMcp.Tools.Query
                 }, "guid"),
                 "rebar_details", null,
                 r => r["type"] + " " + r["guid"] + (r["bars"] != null ? ": " + r["bars"]["number_of_bars"] + " bar(s), " + r["bars"]["weight_kg"] + " kg." : "."));
+
+            yield return new WorkerTool(w, "tekla_get_project_info", "Get project information",
+                "Project information of the open model (name, project_number, builder, object, address, designer, description, dates, info1/2, location, town, region, country, postal code/box) and its user-defined string attributes.",
+                S.Object(), "project_info", null,
+                r => "Project " + r["name"] + " (" + r["project_number"] + ").");
 
             yield return new WorkerTool(w, "tekla_list_catalog", "List catalog items",
                 "List profiles, materials, bolts or rebar sizes available in the current Tekla environment (SE_Asia), with wildcard name filter and paging. " +

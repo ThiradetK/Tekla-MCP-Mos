@@ -1,0 +1,50 @@
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using TeklaMcp.Core;
+using TeklaMcp.Tools.Modify;
+using Xunit;
+
+namespace TeklaMcp.Tests
+{
+    public class PartTests
+    {
+        private static void Near(double[] expected, double[] actual)
+        {
+            for (int i = 0; i < 3; i++) Assert.Equal(expected[i], actual[i], 6);
+        }
+
+        [Fact]
+        public void Rotate_AboutVerticalAxisThroughPoint()
+        {
+            // 90 deg about Z through (100, 0, 0): (200, 0, 5) -> (100, 100, 5)
+            Near(new[] { 100.0, 100, 5 }, Transform3.Rotate(new[] { 200.0, 0, 5 }, new[] { 100.0, 0, 0 }, new[] { 0.0, 0, 2 }, 90));
+            Near(new[] { 0.0, 0, 1 }, Transform3.RotateVector(new[] { 1.0, 0, 0 }, new[] { 0.0, -1, 0 }, 90));   // right-hand rule about -Y
+            Assert.Throws<System.ArgumentException>(() => Transform3.Rotate(new[] { 1.0, 0, 0 }, new[] { 0.0, 0, 0 }, new[] { 0.0, 0, 0 }, 10));
+        }
+
+        [Fact]
+        public void Mirror_InVerticalPlaneThroughLine()
+        {
+            Near(new[] { 100.0, -50, 7 }, Transform3.Mirror(new[] { 100.0, 50, 7 }, 0, 0, 0));          // line = global X axis
+            Near(new[] { 300.0, 0, 0 }, Transform3.Mirror(new[] { 100.0, 0, 0 }, 200, 0, 90));          // vertical line x = 200
+            Near(new[] { 0.0, 100, 0 }, Transform3.Mirror(new[] { 100.0, 0, 0 }, 0, 0, 45));            // diagonal swaps x and y
+        }
+
+        [Fact]
+        public void Tools_Phase10AreRegisteredAndBatchable()
+        {
+            var tools = WriteTools.Create(null).ToList();
+            foreach (var n in new[] { "tekla_create_polybeam", "tekla_transform_objects" }) Assert.Contains(n, WriteTools.BatchStepNames);
+            Assert.Contains("tekla_create_polybeam", BatchTool.CreatingTools);
+            Assert.DoesNotContain("tekla_transform_objects", BatchTool.CreatingTools);   // a move returns existing objects
+            Assert.DoesNotContain("tekla_set_project_info", WriteTools.BatchStepNames);
+            var beam = tools.Single(t => t.Name == "tekla_create_beam").InputSchema["properties"];
+            foreach (var k in new[] { "cast_unit_type", "part_number", "assembly_number", "pour_phase", "phase", "start_offset_mm", "end_offset_mm" }) Assert.NotNull(beam[k]);
+            Assert.Null(tools.Single(t => t.Name == "tekla_create_plate").InputSchema["properties"]["start_offset_mm"]);   // offsets are beam/column only
+            var info = tools.Single(t => t.Name == "tekla_set_project_info").InputSchema["properties"];
+            Assert.All(TeklaMcp.Tekla.TeklaText.ProjectFields, f => Assert.NotNull(info[f]));
+            var set = tools.Single(t => t.Name == "tekla_modify_objects").InputSchema["properties"]["set"]["properties"];
+            foreach (var k in new[] { "start_mm", "contour_mm", "coordinate_x", "cast_unit_type", "phase" }) Assert.NotNull(set[k]);
+        }
+    }
+}

@@ -13,8 +13,8 @@ Tekla Open API **ไม่มี undo** ทุกการเปลี่ยน�
 
 | ระดับ | tool | เงื่อนไข |
 |---|---|---|
-| READ | 22 ตัว (รวม `tekla_open_drawing` ที่เปิด drawing editor อย่างเดียว ไม่ save และ `tekla_export_ifc` / `tekla_export_nc` / `tekla_export_drawings` ที่สร้างไฟล์ในโฟลเดอร์ใหม่) เช่น `tekla_find_objects`, `tekla_quantity_summary`, `tekla_clash_check` | รันได้ทันที ไม่เปลี่ยนโมเดล (`tekla_select_objects` เปลี่ยนแค่การเลือกในหน้าจอ, `tekla_clash_check` เปลี่ยน selection ชั่วคราวแล้วคืนให้, `tekla_export_data` / `tekla_run_report` สร้างไฟล์ใหม่ ไม่เขียนทับ) |
-| WRITE | 25 ตัว: สร้าง (รวม rebar set, modifier และ set addition) / แก้ / ย้าย / คัดลอก / assembly / work plane / save / numbering / drawing (สร้าง แก้ title issue update ใส่ text ปิด) | ต้อง preview → อนุมัติ → apply |
+| READ | 23 ตัว (รวม `tekla_open_drawing` ที่เปิด drawing editor อย่างเดียว ไม่ save และ `tekla_export_ifc` / `tekla_export_nc` / `tekla_export_drawings` ที่สร้างไฟล์ในโฟลเดอร์ใหม่) เช่น `tekla_find_objects`, `tekla_quantity_summary`, `tekla_clash_check` | รันได้ทันที ไม่เปลี่ยนโมเดล (`tekla_select_objects` เปลี่ยนแค่การเลือกในหน้าจอ, `tekla_clash_check` เปลี่ยน selection ชั่วคราวแล้วคืนให้, `tekla_export_data` / `tekla_run_report` สร้างไฟล์ใหม่ ไม่เขียนทับ) |
+| WRITE | 28 ตัว: สร้าง (รวม polybeam, rebar set, modifier และ set addition) / แก้ / ย้าย / คัดลอก / หมุน / มิเรอร์ / assembly / project info / work plane / save / numbering / drawing (สร้าง แก้ title issue update ใส่ text ปิด) | ต้อง preview → อนุมัติ → apply |
 | DESTRUCTIVE | `tekla_delete_objects`, `tekla_delete_drawings`, `tekla_batch_execute` (ทั้ง batch ใช้ token เดียว; preview แสดงทุกขั้น ขั้นที่อ้างผลขั้นก่อนแสดงเป็น deferred; apply หยุดที่ขั้นแรกที่ล้มหรืออ่านค่ากลับไม่ตรง ขั้นที่ทำแล้วไม่ undo; audit 1 รายการต่อ batch พร้อมผลทุกขั้น) | เหมือน WRITE และ preview ต้องแสดงรายการทุกชิ้นที่จะถูกลบ |
 
 ## ขั้นตอน preview → apply
@@ -41,6 +41,10 @@ Tekla Open API **ไม่มี undo** ทุกการเปลี่ยน�
 - Open API อ่าน `layer_order_number` และ spacing zone ของ set กลับไม่ได้ จึงไม่ได้เทียบสองค่านี้ แต่ตรวจจำนวนเหล็กและ cover จากเหล็กจริงแทน
 - cover ของ `tekla_create_rebar_set_addition` วัดและรายงานอย่างเดียว ไม่แก้อัตโนมัติ (`Modify` ของ addition ให้ผลผิด)
 - tool ทุกตัวใช้พิกัด global เสมอ (mm) ไม่ขึ้นกับ work plane ใน Tekla
+- ชิ้นคอนกรีตใหม่ได้ `cast_unit_type = cast_in_place` ถ้าผู้เรียกไม่ระบุ (D17) ชิ้นวัสดุอื่นไม่ถูกตั้งค่านี้
+- `tekla_transform_objects` (หมุน / มิเรอร์) ตรวจตำแหน่งจุดของ beam, plate และ polybeam หลัง apply ส่วนวัตถุชนิดอื่นไม่ได้ตรวจ ซึ่ง preview จะเตือนไว้
+- แก้ `contour_mm` ของ plate / polybeam แล้ว chamfer เดิมที่มุมจะหายไป
+- `tekla_set_project_info` เปลี่ยนข้อมูล project ของทั้งโมเดล preview แสดงค่าเดิม → ค่าใหม่
 
 ## Read-only mode
 

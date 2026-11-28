@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -56,6 +56,9 @@ namespace TeklaMcp.Tekla
         }
 
         /// <summary>Object type names accepted by query tools (mapped to Tekla classes in TeklaQuery).</summary>
+        /// <summary>Project information fields (same keys as TeklaWrite.ProjectFields).</summary>
+        public static readonly string[] ProjectFields = { "name", "project_number", "builder", "object", "address", "designer", "description", "start_date", "end_date", "info1", "info2", "location", "town", "region", "country", "postal_code", "postal_box" };
+
         public static readonly string[] ObjectTypes = { "part", "beam", "polybeam", "contour_plate", "bolt", "weld", "rebar", "rebar_set", "assembly", "component", "grid", "grid_plane" };
 
         /// <summary>

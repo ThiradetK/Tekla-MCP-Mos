@@ -1,6 +1,6 @@
 # Tools
 
-Generated from the server's `tools/list` (TeklaMcp 0.1.0, 50 tools). Units: mm, kg, degrees; coordinates are global.
+Generated from the server's `tools/list` (TeklaMcp 0.1.0, 54 tools). Units: mm, kg, degrees; coordinates are global.
 
 Every WRITE / DESTRUCTIVE tool also takes `mode` (`"preview"` | `"apply"`, required) and `confirm_token` (required for apply). See [SAFETY.md](SAFETY.md).
 
@@ -9,6 +9,8 @@ Every WRITE / DESTRUCTIVE tool also takes `mode` (`"preview"` | `"apply"`, requi
 | Tool | Level | What it does | Parameters (* = required) |
 |---|---|---|---|
 | `tekla_status` | READ | Check the connection to Tekla Structures 2026: whether Tekla is running, program version, environment, the open model (name, path, current phase), units (mm, kg, degree), and whether this server is read-only. Call this first if other tools report connection errors. Read-only; does not change the model. | - |
+| `tekla_get_project_info` | READ | Project information of the open model (name, project_number, builder, object, address, designer, description, dates, info1/2, location, town, region, country, postal code/box) and its user-defined string attributes. | - |
+| `tekla_set_project_info` | WRITE | Change the model's project information (Project properties) and its user-defined attributes. The preview shows from -> to. | `name`, `project_number`, `builder`, `object`, `address`, `designer`, `description`, `start_date`, `end_date`, `info1`, `info2`, `location`, `town`, `region`, `country`, `postal_code`, `postal_box`, `uda` |
 | `tekla_save_model` | WRITE | Save the open Tekla model (recommended before large changes; the Open API has no undo). | `comment` |
 | `tekla_set_workplane` | WRITE | Set Tekla's current work plane (affects the Tekla UI only; tekla_* tools always use global coordinates). global=true restores the global plane. | `global`, `origin_mm`, `axis_x`, `axis_y` |
 | `tekla_get_workplane` | READ | Current Tekla work plane (origin in mm and unit axes, expressed in global coordinates) and whether it is the global plane. | - |
@@ -38,9 +40,10 @@ Every WRITE / DESTRUCTIVE tool also takes `mode` (`"preview"` | `"apply"`, requi
 
 | Tool | Level | What it does | Parameters (* = required) |
 |---|---|---|---|
-| `tekla_create_beam` | WRITE | Create a beam between two points. | `profile`*, `material`*, `name`, `class`, `finish`, `position`, `uda`, `start_mm`*, `end_mm`* |
-| `tekla_create_column` | WRITE | Create a column from a base point up to a top point (or base + height_mm along global Z). | `profile`*, `material`*, `name`, `class`, `finish`, `position`, `uda`, `base_mm`*, `top_mm`, `height_mm` |
-| `tekla_create_plate` | WRITE | Create a contour plate from 3+ corner points; profile gives the thickness (e.g. "PL20"). | `profile`*, `material`*, `name`, `class`, `finish`, `position`, `uda`, `contour_mm`* |
+| `tekla_create_beam` | WRITE | Create a beam between two points. | `profile`*, `material`*, `name`, `class`, `finish`, `position`, `uda`, `cast_unit_type`, `part_number`, `assembly_number`, `pour_phase`, `phase`, `start_offset_mm`, `end_offset_mm`, `start_mm`*, `end_mm`* |
+| `tekla_create_column` | WRITE | Create a column from a base point up to a top point (or base + height_mm along global Z). | `profile`*, `material`*, `name`, `class`, `finish`, `position`, `uda`, `cast_unit_type`, `part_number`, `assembly_number`, `pour_phase`, `phase`, `start_offset_mm`, `end_offset_mm`, `base_mm`*, `top_mm`, `height_mm` |
+| `tekla_create_plate` | WRITE | Create a contour plate from 3+ corner points; profile gives the thickness (e.g. "PL20"). | `profile`*, `material`*, `name`, `class`, `finish`, `position`, `uda`, `cast_unit_type`, `part_number`, `assembly_number`, `pour_phase`, `phase`, `contour_mm`* |
+| `tekla_create_polybeam` | WRITE | Create a polybeam (continuous beam along a polyline) from 2-99 contour points; each point may carry a chamfer (line, rounding, arc, ...). polybeam_type: beam (default), column, panel, strip_footing. | `profile`*, `material`*, `name`, `class`, `finish`, `position`, `uda`, `cast_unit_type`, `part_number`, `assembly_number`, `pour_phase`, `phase`, `contour_points`*, `polybeam_type` |
 | `tekla_create_bolts` | WRITE | Create a bolt group connecting parts. kind=array: dist_x_mm/dist_y_mm are spacings (Tekla bolt array); xy_list: one x/y pair per bolt; circle: number_of_bolts + diameter_mm. Bolt standard and size are checked against the bolt catalog. Defaults: bolt and nut on, washers off, holes in all parts. | `kind`*, `part_to_bolt_to_guid`*, `part_to_be_bolted_guid`, `first_point_mm`*, `second_point_mm`*, `bolt_standard`*, `bolt_size_mm`*, `dist_x_mm`, `dist_y_mm`, `number_of_bolts`, `diameter_mm`, `tolerance_mm`, `bolt`, `nut`, `washers` |
 | `tekla_create_weld` | WRITE | Create a weld between a main part and a secondary part. Weld types: fillet, bevel_groove_single_v_butt, square_groove_square_butt, plug, ... (Tekla WeldTypeEnum names without WELD_TYPE_). | `main_part_guid`*, `secondary_part_guid`*, `size_above_mm`*, `type_above`, `size_below_mm`, `type_below`, `shop_weld` |
 | `tekla_create_rebar` | WRITE | Create reinforcement in a concrete part. kind=set (default): a Tekla rebar set from leg_faces + guidelines; Tekla generates the bars on commit, and the cover of each leg face is measured from the bars and corrected to cover_mm. Bar ends stop at Tekla's own end cover (not set by this tool). kind=single / group: points_mm is the bar shape polygon; a group is distributed from start_mm to end_mm at target spacing_mm. Grade + size are checked against the rebar catalog. Cover, spacing, offsets and hooks come only from the caller. | `kind`, `leg_faces`, `guidelines`, `layer_order_number`, `close_shape`, `father_part_guid`*, `points_mm`, `grade`*, `size`*, `name`, `class`, `start_mm`, `end_mm`, `spacing_mm` |
@@ -93,9 +96,10 @@ Every WRITE / DESTRUCTIVE tool also takes `mode` (`"preview"` | `"apply"`, requi
 
 | Tool | Level | What it does | Parameters (* = required) |
 |---|---|---|---|
-| `tekla_modify_objects` | WRITE | Change attributes of objects by GUID (max 500). Parts: profile, material, name, class, finish, position. Rebar and rebar sets: size, grade, name, class (bars generated by a set are refused: change the set or add a property modifier). Any object: uda. The preview shows from -> to for every object. | `guids`*, `set`* |
+| `tekla_modify_objects` | WRITE | Change attributes of objects by GUID (max 500). Parts: profile, material, name, class, finish, position, cast_unit_type, part/assembly numbering, pour_phase, beam start/end points and offsets, plate/polybeam contour. Grids: coordinates and labels. Any object: phase, uda. Rebar and rebar sets: size, grade, name, class (bars generated by a set are refused: change the set or add a property modifier). Any object: uda. The preview shows from -> to for every object. | `guids`*, `set`* |
 | `tekla_move_objects` | WRITE | Move objects by a vector (global mm). Max 500 objects. | `guids`*, `vector_mm`* |
 | `tekla_copy_objects` | WRITE | Copy objects by a vector (global mm); count > 1 makes repeated copies at 1x, 2x, ... the vector. Returns the new GUIDs. | `guids`*, `vector_mm`*, `count` |
+| `tekla_transform_objects` | WRITE | Rotate objects about an axis (axis_point_mm + axis_direction, angle_deg, right-hand rule) or mirror them in the vertical plane through a line in the global XY plane (mirror_point_mm + angle_deg of the line to global X). copy=true keeps the originals and creates transformed copies. Beam ends and plate/polybeam contours are checked after apply. | `guids`*, `operation`*, `axis_point_mm`, `axis_direction`, `mirror_point_mm`, `angle_deg`*, `copy` |
 | `tekla_delete_objects` | DESTRUCTIVE | Delete objects by GUID (max 500). Bolts, welds, rebar and rebar sets (with their bars, modifiers and additions) attached to deleted parts or sets may be deleted too; the preview lists them. Bars generated by a set cannot be deleted alone. | `guids`* |
 | `tekla_batch_execute` | DESTRUCTIVE | Run up to 100 model write steps (create beam/column/plate/bolts/weld/rebar/grid, assemblies, modify, move, copy, delete) with ONE preview and ONE confirm_token. Later steps can use objects created by earlier steps via "{{stepN.guid}}" / "{{stepN.guids[K]}}"; such steps are only argument-checked in the preview (marked deferred). Apply runs the steps in order and STOPS at the first error or read-back mismatch; completed steps stay (no undo). Treated as DESTRUCTIVE: the preview lists every step and every object to be deleted. | `steps`* |
 

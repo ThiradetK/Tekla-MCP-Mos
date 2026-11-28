@@ -51,7 +51,7 @@ namespace TeklaMcp.Tools.Modify
         {
             "tekla_create_beam", "tekla_create_column", "tekla_create_plate", "tekla_create_bolts", "tekla_create_weld", "tekla_create_rebar",
             "tekla_create_rebar_end_detail", "tekla_create_rebar_splitter", "tekla_create_rebar_property_modifier", "tekla_create_rebar_set_addition",
-            "tekla_create_grid", "tekla_create_assembly", "tekla_add_to_assembly", "tekla_modify_objects", "tekla_move_objects",
+            "tekla_create_polybeam", "tekla_transform_objects", "tekla_create_grid", "tekla_create_assembly", "tekla_add_to_assembly", "tekla_modify_objects", "tekla_move_objects",
             "tekla_copy_objects", "tekla_delete_objects"
         };
 
@@ -135,7 +135,25 @@ namespace TeklaMcp.Tools.Modify
             return S.Object(p, "cranking_type");
         }
 
-        private static JObject PartProps(JObject extra)
+        private static JObject Merge(JObject a, JObject b) { var r = (JObject)a.DeepClone(); foreach (var x in b.Properties()) r[x.Name] = x.Value.DeepClone(); return r; }
+
+        private static JObject Series(string d) => S.Object(new JObject { ["prefix"] = S.String("Numbering prefix."), ["start_number"] = S.Integer("Start number.", 0) }, "prefix", "start_number");
+
+        /// <summary>Phase 10 part fields (create and modify).</summary>
+        private static JObject PartExtras(bool offsets)
+        {
+            var p = new JObject
+            {
+                ["cast_unit_type"] = S.String("Cast unit type. Default for a new concrete part: cast_in_place (D17); not set for other materials.", new[] { "precast", "cast_in_place" }),
+                ["part_number"] = Series("Part numbering series."), ["assembly_number"] = Series("Assembly numbering series."),
+                ["pour_phase"] = S.Integer("Pour phase (concrete).", 0),
+                ["phase"] = S.Integer("Model phase number (must exist in the model).", 0)
+            };
+            if (offsets) { p["start_offset_mm"] = Pt("Start point offset Dx, Dy, Dz"); p["end_offset_mm"] = Pt("End point offset Dx, Dy, Dz"); }
+            return p;
+        }
+
+        private static JObject PartProps(JObject extra, bool offsets = false)
         {
             var p = new JObject
             {
@@ -147,6 +165,7 @@ namespace TeklaMcp.Tools.Modify
                 ["position"] = Position(),
                 ["uda"] = Uda()
             };
+            foreach (var x in PartExtras(offsets).Properties()) p[x.Name] = x.Value;
             foreach (var x in extra.Properties()) p[x.Name] = x.Value;
             return p;
         }
@@ -155,18 +174,37 @@ namespace TeklaMcp.Tools.Modify
         {
             yield return new WorkerWriteTool(w, "tekla_create_beam", "Create beam",
                 "Create a beam between two points.", ToolLevel.Write,
-                PartProps(new JObject { ["start_mm"] = Pt("Start point"), ["end_mm"] = Pt("End point") }),
+                PartProps(new JObject { ["start_mm"] = Pt("Start point"), ["end_mm"] = Pt("End point") }, offsets: true),
                 new[] { "start_mm", "end_mm", "profile", "material" }, "create_beam");
 
             yield return new WorkerWriteTool(w, "tekla_create_column", "Create column",
                 "Create a column from a base point up to a top point (or base + height_mm along global Z).", ToolLevel.Write,
-                PartProps(new JObject { ["base_mm"] = Pt("Base point"), ["top_mm"] = Pt("Top point"), ["height_mm"] = S.Number("Height along +Z, mm (used when top_mm is not given).", 1) }),
+                PartProps(new JObject { ["base_mm"] = Pt("Base point"), ["top_mm"] = Pt("Top point"), ["height_mm"] = S.Number("Height along +Z, mm (used when top_mm is not given).", 1) }, offsets: true),
                 new[] { "base_mm", "profile", "material" }, "create_column");
 
             yield return new WorkerWriteTool(w, "tekla_create_plate", "Create contour plate",
                 "Create a contour plate from 3+ corner points; profile gives the thickness (e.g. \"PL20\").", ToolLevel.Write,
                 PartProps(new JObject { ["contour_mm"] = S.Array(S.Array(S.Number("mm"), "[x, y, z]"), "Contour points (3-99), global mm.") }),
                 new[] { "contour_mm", "profile", "material" }, "create_plate");
+
+            yield return new WorkerWriteTool(w, "tekla_create_polybeam", "Create polybeam",
+                "Create a polybeam (continuous beam along a polyline) from 2-99 contour points; each point may carry a chamfer (line, rounding, arc, ...). " +
+                "polybeam_type: beam (default), column, panel, strip_footing.", ToolLevel.Write,
+                PartProps(new JObject
+                {
+                    ["contour_points"] = S.Array(S.Object(new JObject
+                    {
+                        ["point_mm"] = Pt("Point"),
+                        ["chamfer"] = S.Object(new JObject
+                        {
+                            ["type"] = S.String("Chamfer type.", new[] { "none", "line", "rounding", "arc", "arc_point", "square", "square_parallel", "line_and_arc" }),
+                            ["x_mm"] = S.Number("Chamfer dimension, mm."), ["y_mm"] = S.Number("Second dimension, mm."),
+                            ["dz1_mm"] = S.Number("DZ1, mm."), ["dz2_mm"] = S.Number("DZ2, mm.")
+                        }, "type")
+                    }, "point_mm"), "Contour points (2-99), global mm."),
+                    ["polybeam_type"] = S.String("Default beam.", new[] { "beam", "column", "panel", "strip_footing" })
+                }),
+                new[] { "contour_points", "profile", "material" }, "create_polybeam");
 
             yield return new WorkerWriteTool(w, "tekla_create_bolts", "Create bolt group",
                 "Create a bolt group connecting parts. kind=array: dist_x_mm/dist_y_mm are spacings (Tekla bolt array); xy_list: one x/y pair per bolt; " +
@@ -291,18 +329,23 @@ namespace TeklaMcp.Tools.Modify
                 new[] { "target_guid", "part_guids" }, "assemble");
 
             yield return new WorkerWriteTool(w, "tekla_modify_objects", "Modify objects",
-                "Change attributes of objects by GUID (max " + TeklaWrite.MaxObjects + "). Parts: profile, material, name, class, finish, position. Rebar and rebar sets: size, grade, name, class " +
+                "Change attributes of objects by GUID (max " + TeklaWrite.MaxObjects + "). Parts: profile, material, name, class, finish, position, cast_unit_type, part/assembly numbering, pour_phase, " +
+                "beam start/end points and offsets, plate/polybeam contour. Grids: coordinates and labels. Any object: phase, uda. Rebar and rebar sets: size, grade, name, class " +
                 "(bars generated by a set are refused: change the set or add a property modifier). Any object: uda. " +
                 "The preview shows from -> to for every object.",
                 ToolLevel.Write, new JObject
                 {
                     ["guids"] = Guids("Objects to modify."),
-                    ["set"] = S.Object(new JObject
+                    ["set"] = S.Object(Merge(new JObject
                     {
                         ["profile"] = S.String("New profile (parts)."), ["material"] = S.String("New material (parts)."),
                         ["name"] = S.String("New name."), ["class"] = S.String("New class as text."), ["finish"] = S.String("New finish (parts)."),
-                        ["position"] = Position(), ["size"] = S.String("New rebar size."), ["grade"] = S.String("New rebar grade."), ["uda"] = Uda()
-                    })
+                        ["position"] = Position(), ["size"] = S.String("New rebar size."), ["grade"] = S.String("New rebar grade."), ["uda"] = Uda(),
+                        ["start_mm"] = Pt("New beam/column start point"), ["end_mm"] = Pt("New beam/column end point"),
+                        ["contour_mm"] = S.Array(S.Array(S.Number("mm"), "[x, y, z]"), "New plate/polybeam contour (drops existing chamfers)."),
+                        ["coordinate_x"] = S.String("Grid X coordinates."), ["coordinate_y"] = S.String("Grid Y coordinates."), ["coordinate_z"] = S.String("Grid Z levels."),
+                        ["label_x"] = S.String("Grid X labels."), ["label_y"] = S.String("Grid Y labels."), ["label_z"] = S.String("Grid Z labels.")
+                    }, PartExtras(true)))
                 },
                 new[] { "guids", "set" }, "modify");
 
@@ -315,6 +358,25 @@ namespace TeklaMcp.Tools.Modify
                 "Copy objects by a vector (global mm); count > 1 makes repeated copies at 1x, 2x, ... the vector. Returns the new GUIDs.", ToolLevel.Write,
                 new JObject { ["guids"] = Guids("Objects to copy."), ["vector_mm"] = Pt("Copy vector"), ["count"] = S.Integer("Number of copies (1-20). Default 1.", 1, 20) },
                 new[] { "guids", "vector_mm" }, "copy");
+
+            yield return new WorkerWriteTool(w, "tekla_transform_objects", "Rotate or mirror objects",
+                "Rotate objects about an axis (axis_point_mm + axis_direction, angle_deg, right-hand rule) or mirror them in the vertical plane through a line in the global XY plane " +
+                "(mirror_point_mm + angle_deg of the line to global X). copy=true keeps the originals and creates transformed copies. Beam ends and plate/polybeam contours are checked after apply.",
+                ToolLevel.Write, new JObject
+                {
+                    ["guids"] = Guids("Objects to transform."),
+                    ["operation"] = S.String("rotate or mirror.", new[] { "rotate", "mirror" }),
+                    ["axis_point_mm"] = Pt("rotate: point on the axis"), ["axis_direction"] = Pt("rotate: axis direction (e.g. [0,0,1])"),
+                    ["mirror_point_mm"] = S.Array(S.Number("mm"), "mirror: point [x, y] on the mirror line, global mm."),
+                    ["angle_deg"] = S.Number("rotate: rotation angle; mirror: mirror line angle to global X, degrees."),
+                    ["copy"] = S.Boolean("true = create transformed copies. Default false (move).")
+                },
+                new[] { "guids", "operation", "angle_deg" }, "transform");
+
+            yield return new WorkerWriteTool(w, "tekla_set_project_info", "Set project information",
+                "Change the model's project information (Project properties) and its user-defined attributes. The preview shows from -> to.", ToolLevel.Write,
+                new JObject(TeklaText.ProjectFields.Select(n => new JProperty(n, S.String("Project " + n.Replace('_', ' ') + ".")))) { ["uda"] = Uda() },
+                new string[0], "set_project_info");
 
             yield return new WorkerWriteTool(w, "tekla_delete_objects", "Delete objects",
                 "Delete objects by GUID (max " + TeklaWrite.MaxObjects + "). Bolts, welds, rebar and rebar sets (with their bars, modifiers and additions) attached to deleted parts or sets may be deleted too; the preview lists them. Bars generated by a set cannot be deleted alone.", ToolLevel.Destructive,

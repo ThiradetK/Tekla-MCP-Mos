@@ -15,7 +15,7 @@ namespace TeklaMcp.Tekla
     ///   apply:   perform, CommitChanges(), read the objects back, compare with the request.
     /// The SafetyGate in the server process decides when apply may run (confirm_token). Coordinates are global, mm.
     /// </summary>
-    internal sealed class TeklaWrite
+    internal sealed partial class TeklaWrite
     {
         public const int MaxObjects = 500;
         public const int SaveWarningCount = 50;
@@ -50,6 +50,9 @@ namespace TeklaMcp.Tekla
                     case "create_rebar_property_modifier": return _rebar.CreateModifier(m, p, apply, "property");
                     case "create_rebar_set_addition": return _rebar.CreateAddition(m, p, apply);
                     case "create_grid": return CreateGrid(m, p, apply);
+                    case "create_polybeam": return CreatePolybeam(m, p, apply);
+                    case "transform": return Transform(m, p, apply);
+                    case "set_project_info": return SetProjectInfo(m, p, apply);
                     case "assemble": return Assemble(m, p, apply);
                     case "modify": return Modify(m, p, apply);
                     case "move": return MoveOrCopy(m, p, apply, copy: false);
@@ -70,7 +73,7 @@ namespace TeklaMcp.Tekla
                 ? new T3D.Point(start.X, start.Y, start.Z + Positive(p, "height_mm"))
                 : Point(p, column ? "top_mm" : "end_mm");
             if (Dist(start, end) < 1) throw Invalid((column ? "base and top" : "start and end") + " points must differ by at least 1 mm.");
-            var attrs = PartAttributes(p);
+            var attrs = PartAttributes(m, p, create: true, offsetsAllowed: true);
             var planned = PlannedPart(attrs);
             planned["type"] = column ? "Beam (COLUMN)" : "Beam";
             planned["start_mm"] = TeklaQuery.P(start); planned["end_mm"] = TeklaQuery.P(end);
@@ -88,7 +91,7 @@ namespace TeklaMcp.Tekla
         private JObject CreatePlate(TSM.Model m, JObject p, bool apply)
         {
             var pts = Points(p, "contour_mm", 3, 99);
-            var attrs = PartAttributes(p);
+            var attrs = PartAttributes(m, p, create: true, offsetsAllowed: false);
             var planned = PlannedPart(attrs);
             planned["type"] = "ContourPlate";
             planned["contour_mm"] = new JArray(pts.Select(TeklaQuery.P));
@@ -333,10 +336,16 @@ namespace TeklaMcp.Tekla
                         if (set["size"] != null) fields["size"] = Change(RebarSize(re), (string)set["size"]);
                         if (profile != null || material != null || set["position"] != null || set["finish"] != null) unsupported.Add(Guid(o) + ": profile/material/position/finish do not apply to rebar (use size/grade)");
                         break;
+                    case TSM.Grid g:
+                        foreach (var k in GridKeys) if (set[k] != null) fields[k] = Change(GridValue(g, k), (string)set[k]);
+                        if (set.Properties().Any(x => x.Name != "uda" && x.Name != "phase" && !GridKeys.Contains(x.Name))) unsupported.Add(Guid(o) + ": a grid takes only coordinate_x/y/z, label_x/y/z, uda");
+                        break;
                     default:
-                        if (set.Properties().Any(x => x.Name != "uda")) unsupported.Add(Guid(o) + ": only uda can be changed on " + o.GetType().Name);
+                        if (set.Properties().Any(x => x.Name != "uda" && x.Name != "phase")) unsupported.Add(Guid(o) + ": only uda and phase can be changed on " + o.GetType().Name);
                         break;
                 }
+                if (!(o is TSM.Grid)) ExtraChanges(m, o, set, fields, unsupported);
+                else if (GridKeys.Any(k => set[k] != null && string.IsNullOrWhiteSpace((string)set[k]))) throw Invalid("grid coordinates and labels must not be empty.");
                 if (set["uda"] is JArray udas) foreach (var u in udas.OfType<JObject>()) fields["uda." + (string)u["name"]] = Change(UserValue(o, (string)u["name"]), (string)u["value"]);
                 c["changes"] = fields;
                 changes.Add(c);
@@ -381,6 +390,8 @@ namespace TeklaMcp.Tekla
                         if (set["size"] != null) SetRebarSize(re, (string)set["size"]);
                         break;
                 }
+                if (o is TSM.Grid gr) foreach (var k in GridKeys) if (set[k] != null) SetGridValue(gr, k, (string)set[k]);
+                ApplyExtraChanges(o, (JObject)changes.First(c => (string)c["guid"] == Guid(o))["changes"]);
                 if (set["uda"] is JArray udas) foreach (var u in udas.OfType<JObject>()) SetUda(o, u);
                 if (!o.Modify()) failed.Add(Guid(o));
             }
@@ -394,12 +405,11 @@ namespace TeklaMcp.Tekla
                 after.Add(row);
                 foreach (var ch in ((JObject)changes.First(c => (string)c["guid"] == Guid(o))["changes"]).Properties())
                 {
-                    string actual = ch.Name == "position" && o is TSM.Part pp ? PositionJson(pp.Position).ToString(Newtonsoft.Json.Formatting.None)
-                                  : ch.Name.StartsWith("uda.") ? UserValue(o, ch.Name.Substring(4))
-                                  : ch.Name == "size" ? (string)row["profile"] : ch.Name == "grade" ? (string)row["material"]
-                                  : (string)row[ch.Name];
-                    string expected = ch.Value["to"].Type == JTokenType.Object ? ch.Value["to"].ToString(Newtonsoft.Json.Formatting.None) : (string)ch.Value["to"];
-                    if (!SameText(actual, expected)) mismatches.Add(Guid(o) + " " + ch.Name + ": expected '" + expected + "', read back '" + actual + "'");
+                    JToken actual = ch.Name == "position" && o is TSM.Part pp ? PositionJson(pp.Position)
+                                  : ch.Name.StartsWith("uda.") ? (JToken)UserValue(o, ch.Name.Substring(4))
+                                  : ch.Name == "size" ? row["profile"] : ch.Name == "grade" ? row["material"]
+                                  : ExtraField(o, ch.Name) ?? row[ch.Name];
+                    TeklaRebar.Match(ch.Value["to"], actual, Guid(o) + " " + ch.Name, mismatches);
                 }
             }
             return Applied("Modified " + (objs.Count - failed.Count) + " of " + objs.Count + " object(s).", objs, after, mismatches);
@@ -540,9 +550,9 @@ namespace TeklaMcp.Tekla
 
         // ================= helpers =================
 
-        private sealed class PartAttrs { public string Profile, Material, Name, Class, Finish; public JObject Position; public JArray Uda; }
+        private sealed class PartAttrs { public string Profile, Material, Name, Class, Finish; public JObject Position, Extra; public JArray Uda; }
 
-        private PartAttrs PartAttributes(JObject p)
+        private PartAttrs PartAttributes(TSM.Model m, JObject p, bool create, bool offsetsAllowed)
         {
             var a = new PartAttrs
             {
@@ -551,6 +561,7 @@ namespace TeklaMcp.Tekla
                 Position = p["position"] as JObject, Uda = p["uda"] as JArray
             };
             if (a.Position != null) ParsePosition(a.Position, new TSM.Position()); // validate enum names now
+            a.Extra = PartExtras(m, p, a.Material, create, offsetsAllowed);
             return a;
         }
 
@@ -562,6 +573,7 @@ namespace TeklaMcp.Tekla
             if (a.Finish != null) j["finish"] = a.Finish;
             if (a.Position != null) j["position"] = PositionJson(ParsePosition(a.Position, new TSM.Position()));
             if (a.Uda != null) j["uda"] = a.Uda.DeepClone();
+            foreach (var x in a.Extra.Properties()) j[x.Name] = x.Value.DeepClone();
             return j;
         }
 
@@ -573,6 +585,7 @@ namespace TeklaMcp.Tekla
             if (a.Class != null) part.Class = a.Class;
             if (a.Finish != null) part.Finish = a.Finish;
             if (a.Position != null) part.Position = ParsePosition(a.Position, part.Position);
+            ApplyExtras(part, a.Extra);
         }
 
         private string Profile(string profile)
@@ -738,9 +751,10 @@ namespace TeklaMcp.Tekla
         }
 
         /// <summary>After Insert: commit, read back, compare planned fields with what Tekla stored.</summary>
-        private JObject Created(TSM.Model m, TSM.ModelObject o, JObject planned, string summary)
+        private JObject Created(TSM.Model m, TSM.ModelObject o, JObject planned, string summary, Action<JObject, JArray> check = null)
         {
             if (o is TSM.Part part && planned["uda"] is JArray udas) { foreach (var u in udas.OfType<JObject>()) SetUda(part, u); part.Modify(); }
+            SetPhase(o, planned);
             m.CommitChanges();
             o.Select();
             var actual = TeklaQuery.Brief(o);
@@ -756,6 +770,13 @@ namespace TeklaMcp.Tekla
             if (o is TSM.Part pa && planned["uda"] is JArray ud)
                 foreach (var u in ud.OfType<JObject>())
                     if (!SameText(UserValue(pa, (string)u["name"]), (string)u["value"])) mism.Add("uda " + u["name"] + " read back '" + UserValue(pa, (string)u["name"]) + "'");
+            if (o is TSM.Part px)
+            {
+                var fieldsNow = PartFields(px);
+                foreach (var f in fieldsNow.Properties()) actual[f.Name] = f.Value;
+                TeklaRebar.Match(ExtrasOf(planned), fieldsNow, "", mism);
+            }
+            check?.Invoke(actual, mism);
             return Applied(summary, new[] { o }, new JArray(actual), mism);
         }
 
