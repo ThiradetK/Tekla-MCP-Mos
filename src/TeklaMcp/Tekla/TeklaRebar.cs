@@ -265,6 +265,145 @@ namespace TeklaMcp.Tekla
             });
         }
 
+        public const int MaxCheckBars = 5000;
+
+        /// <summary>
+        /// READ check of bars against their part's solid (Phase 11): cover below min_cover_mm (caller's value), bars crossing the part surface,
+        /// bars outside the part, invalid geometry. args: guids (parts, rebar sets, rebars), min_cover_mm, issues_only, offset, limit.
+        /// </summary>
+        public JObject Check(JObject a)
+        {
+            var m = _session.RequireModel();
+            return TeklaQuery.InGlobal(m, () =>
+            {
+                double? minCover = (double?)a["min_cover_mm"];
+                if (minCover == null || minCover < 0) throw W.Invalid("min_cover_mm is required (mm, 0 or more).");
+                bool issuesOnly = (bool?)a["issues_only"] ?? true;
+                bool extensionsAreIssues = (bool?)a["extensions_are_issues"] ?? false;
+                int offset = (int?)a["offset"] ?? 0, limit = (int?)a["limit"] ?? 100;
+                var (found, missing) = TeklaQuery.Fetch(m, a["guids"]);
+                if (missing.Count > 0) throw W.Invalid("Objects not found: " + string.Join(", ", missing.Take(20)));
+                var bars = new List<(TSM.Reinforcement bar, TSM.Part part, TSM.RebarSet set)>();
+                var seen = new HashSet<Guid>();
+                void Add(TSM.Reinforcement r, TSM.Part part, TSM.RebarSet set) { if (seen.Add(r.Identifier.GUID)) bars.Add((r, part, set)); }
+                foreach (var o in found)
+                    switch (o)
+                    {
+                        case TSM.Part p: foreach (var r in TeklaQuery.Each(p.GetReinforcements()).OfType<TSM.Reinforcement>()) Add(r, p, (r as TSM.SingleRebar)?.GetRebarSet()); break;
+                        case TSM.RebarSet s: foreach (var r in Children(s)) Add(r, s.FatherPart, s); break;
+                        case TSM.Reinforcement r: Add(r, r.Father as TSM.Part, (r as TSM.SingleRebar)?.GetRebarSet()); break;
+                        default: throw W.Invalid("guids must be parts, rebar sets or rebars (got " + o.GetType().Name + ").");
+                    }
+                if (bars.Count > MaxCheckBars) throw W.Invalid(bars.Count + " rebar objects to check; the limit is " + MaxCheckBars + ". Check fewer parts per call.");
+
+                var faces = new Dictionary<Guid, (TSM.Solid solid, IList<IList<double[]>> faces, IList<double[]> normals, IList<IList<IList<double[]>>> holes)>();
+                var rows = new List<JObject>();
+                int belowCover = 0, crossing = 0, outside = 0, invalid = 0, noPart = 0, extending = 0;
+                var others = new Dictionary<Guid, TSM.Solid>();
+                foreach (var (bar, part, set) in bars)
+                {
+                    var row = new JObject { ["guid"] = W.Guid(bar), ["type"] = bar.GetType().Name, ["name"] = bar.Name, ["size"] = W.RebarSize(bar), ["number_of_bars"] = bar.GetNumberOfRebars() };
+                    if (set != null) row["rebar_set_guid"] = W.Guid(set);
+                    var issues = new JArray();
+                    bool valid = bar.IsGeometryValid();
+                    if (!valid) { issues.Add("invalid_geometry"); invalid++; }
+                    if (part == null) { issues.Add("no_father_part"); noPart++; row["issues"] = issues; rows.Add(row); continue; }
+                    row["part_guid"] = W.Guid(part);
+                    if (!faces.TryGetValue(part.Identifier.GUID, out var pf)) { var so = part.GetSolid(); var sf = SolidFaces(so); faces[part.Identifier.GUID] = pf = (so, sf.faces, sf.normals, sf.holes); }
+                    double? cover = null; bool cross = false; var outsidePts = new List<T3D.Point>();
+                    foreach (TSM.RebarGeometry g in bar.GetRebarGeometries(false))
+                    {
+                        var line = g.Shape.Points.Cast<T3D.Point>().Select(q => new[] { q.X, q.Y, q.Z }).ToList();
+                        var c = RebarMath.CoverToFaces(line, g.Diameter, pf.faces, 50, pf.normals, pf.holes);
+                        if (c != null && (cover == null || c < cover)) cover = c;
+                        var pts = g.Shape.Points.Cast<T3D.Point>().ToList();
+                        for (int i = 0; i + 1 < pts.Count && !cross; i++)
+                            cross = pf.solid.Intersect(new T3D.LineSegment(pts[i], pts[i + 1])).Cast<T3D.Point>().Any(x => Distance(x, pts[i]) > 1 && Distance(x, pts[i + 1]) > 1);
+                        foreach (var q in RebarMath.Sample(line, 200)) { var tp = new T3D.Point(q[0], q[1], q[2]); if (!Inside(pf.solid, tp)) outsidePts.Add(tp); }
+                    }
+                    // Bars that leave the part on purpose (starter bars, laps) continue inside another part: report them apart from real issues.
+                    var into = new HashSet<string>(); int orphan = 0;
+                    foreach (var q in outsidePts) { var host = PartAt(m, q, part, others); if (host != null) into.Add(host); else orphan++; }
+                    if (into.Count > 0) row["extends_into_parts"] = new JArray(into);
+                    if (outsidePts.Count > 0) row["points_outside_part"] = outsidePts.Count;
+                    bool explained = outsidePts.Count > 0 && orphan == 0;
+                    if (explained && !extensionsAreIssues) { extending++; cross = false; }
+                    bool outsideBar = extensionsAreIssues ? outsidePts.Count > 0 : orphan > 0;
+                    if (orphan > 0) row["points_outside_all_parts"] = orphan;
+                    row["min_cover_mm"] = cover == null ? null : (JToken)Math.Round(cover.Value, 1);
+                    if (cover != null && cover < minCover - 0.05) { issues.Add("cover_below_min"); belowCover++; }
+                    if (cross) { issues.Add("crosses_part_surface"); crossing++; }
+                    if (outsideBar) { issues.Add("outside_part"); outside++; }
+                    row["issues"] = issues;
+                    if (!issuesOnly || issues.Count > 0) rows.Add(row);
+                }
+                return new JObject
+                {
+                    ["checked_rebar_objects"] = bars.Count, ["min_cover_mm"] = minCover,
+                    ["issue_counts"] = new JObject { ["cover_below_min"] = belowCover, ["crosses_part_surface"] = crossing, ["outside_part"] = outside, ["invalid_geometry"] = invalid, ["no_father_part"] = noPart },
+                    ["extending_into_other_parts"] = extending, ["extensions_are_issues"] = extensionsAreIssues,
+                    ["total"] = rows.Count, ["offset"] = offset, ["items"] = new JArray(rows.Skip(offset).Take(limit)),
+                    ["method"] = "Cover = smallest distance from the bar centre line (sampled every 50 mm, inside the part only) to a face of the part solid it projects onto, minus the bar radius. Openings (inner face loops) are not counted as surface. A bar whose outside points (sampled every 200 mm) all lie inside other parts (starter bars, laps) is listed in extends_into_parts and is not an issue unless extensions_are_issues is true; outside_part = points outside every part."
+                };
+            });
+        }
+
+        /// <summary>GUID of a part other than "father" whose solid contains p, or null.</summary>
+        private static string PartAt(TSM.Model m, T3D.Point p, TSM.Part father, Dictionary<Guid, TSM.Solid> cache)
+        {
+            var en = m.GetModelObjectSelector().GetObjectsByBoundingBox(new T3D.Point(p.X - 1, p.Y - 1, p.Z - 1), new T3D.Point(p.X + 1, p.Y + 1, p.Z + 1));
+            foreach (var part in TeklaQuery.Each(en).OfType<TSM.Part>())
+            {
+                if (part.Identifier.GUID == father.Identifier.GUID) continue;
+                if (!cache.TryGetValue(part.Identifier.GUID, out var s)) cache[part.Identifier.GUID] = s = part.GetSolid();
+                if (Inside(s, p)) return part.Identifier.GUID.ToString();
+            }
+            return null;
+        }
+
+        /// <summary>Every solid face: outer loop, inner loops (openings) and outward normal, global mm.</summary>
+        internal static (IList<IList<double[]>> faces, IList<double[]> normals, IList<IList<IList<double[]>>> holes) SolidFaces(TSM.Solid s)
+        {
+            var list = new List<IList<double[]>>(); var normals = new List<double[]>(); var holes = new List<IList<IList<double[]>>>();
+            var fe = s.GetFaceEnumerator();
+            while (fe.MoveNext())
+            {
+                var nv = fe.Current.Normal;
+                var le = fe.Current.GetLoopEnumerator();
+                var loops = new List<IList<double[]>>();
+                while (le.MoveNext())
+                {
+                    var ve = le.Current.GetVertexEnumerator(); var pts = new List<double[]>();
+                    while (ve.MoveNext()) pts.Add(new[] { ve.Current.X, ve.Current.Y, ve.Current.Z });
+                    if (pts.Count >= 3) loops.Add(pts);
+                }
+                if (loops.Count == 0) continue;
+                list.Add(loops[0]); normals.Add(new[] { nv.X, nv.Y, nv.Z }); holes.Add(loops.Skip(1).ToList());   // Tekla: first loop = outer boundary
+            }
+            return (list, normals, holes);
+        }
+
+        /// <summary>Number of bars (geometries) of r with a vertex outside the part solid.</summary>
+        internal static int BarsOutside(TSM.Part part, TSM.Reinforcement r)
+        {
+            var solid = part.GetSolid(); int n = 0;
+            foreach (TSM.RebarGeometry g in r.GetRebarGeometries(false))
+                if (g.Shape.Points.Cast<T3D.Point>().Any(q => !Inside(solid, q))) n++;
+            return n;
+        }
+
+        /// <summary>Ray parity test: odd number of surface crossings from p to a far point = inside.</summary>
+        private static bool Inside(TSM.Solid s, T3D.Point p)
+        {
+            var far = new T3D.Point(p.X + 1e7, p.Y + 1234.5, p.Z + 567.8);
+            var hits = s.Intersect(new T3D.LineSegment(p, far)).Cast<T3D.Point>().ToList();
+            var distinct = new List<T3D.Point>();
+            foreach (var h in hits) if (!distinct.Any(d => Distance(d, h) < 0.5)) distinct.Add(h);
+            return distinct.Count % 2 == 1;
+        }
+
+        private static double Distance(T3D.Point a, T3D.Point b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y) + (a.Z - b.Z) * (a.Z - b.Z));
+
         internal JObject SetJson(TSM.RebarSet s, bool geometry, int limit)
         {
             var bars = Children(s);

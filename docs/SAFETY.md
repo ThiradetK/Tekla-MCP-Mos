@@ -13,8 +13,8 @@ Tekla Open API **ไม่มี undo** ทุกการเปลี่ยน�
 
 | ระดับ | tool | เงื่อนไข |
 |---|---|---|
-| READ | 23 ตัว (รวม `tekla_open_drawing` ที่เปิด drawing editor อย่างเดียว ไม่ save และ `tekla_export_ifc` / `tekla_export_nc` / `tekla_export_drawings` ที่สร้างไฟล์ในโฟลเดอร์ใหม่) เช่น `tekla_find_objects`, `tekla_quantity_summary`, `tekla_clash_check` | รันได้ทันที ไม่เปลี่ยนโมเดล (`tekla_select_objects` เปลี่ยนแค่การเลือกในหน้าจอ, `tekla_clash_check` เปลี่ยน selection ชั่วคราวแล้วคืนให้, `tekla_export_data` / `tekla_run_report` สร้างไฟล์ใหม่ ไม่เขียนทับ) |
-| WRITE | 28 ตัว: สร้าง (รวม polybeam, rebar set, modifier และ set addition) / แก้ / ย้าย / คัดลอก / หมุน / มิเรอร์ / assembly / project info / work plane / save / numbering / drawing (สร้าง แก้ title issue update ใส่ text ปิด) | ต้อง preview → อนุมัติ → apply |
+| READ | 24 ตัว (รวม `tekla_open_drawing` ที่เปิด drawing editor อย่างเดียว ไม่ save และ `tekla_export_ifc` / `tekla_export_nc` / `tekla_export_drawings` ที่สร้างไฟล์ในโฟลเดอร์ใหม่) เช่น `tekla_find_objects`, `tekla_quantity_summary`, `tekla_clash_check` | รันได้ทันที ไม่เปลี่ยนโมเดล (`tekla_select_objects` เปลี่ยนแค่การเลือกในหน้าจอ, `tekla_clash_check` เปลี่ยน selection ชั่วคราวแล้วคืนให้, `tekla_export_data` / `tekla_run_report` สร้างไฟล์ใหม่ ไม่เขียนทับ) |
+| WRITE | 30 ตัว: สร้าง (รวม polybeam, rebar set, modifier, set addition, mesh และ splice) / แก้ / ย้าย / คัดลอก / หมุน / มิเรอร์ / assembly / project info / work plane / save / numbering / drawing (สร้าง แก้ title issue update ใส่ text ปิด) | ต้อง preview → อนุมัติ → apply |
 | DESTRUCTIVE | `tekla_delete_objects`, `tekla_delete_drawings`, `tekla_batch_execute` (ทั้ง batch ใช้ token เดียว; preview แสดงทุกขั้น ขั้นที่อ้างผลขั้นก่อนแสดงเป็น deferred; apply หยุดที่ขั้นแรกที่ล้มหรืออ่านค่ากลับไม่ตรง ขั้นที่ทำแล้วไม่ undo; audit 1 รายการต่อ batch พร้อมผลทุกขั้น) | เหมือน WRITE และ preview ต้องแสดงรายการทุกชิ้นที่จะถูกลบ |
 
 ## ขั้นตอน preview → apply
@@ -40,6 +40,10 @@ Tekla Open API **ไม่มี undo** ทุกการเปลี่ยน�
 - rebar set: cover, spacing, offset, hook, lap รับจากผู้เรียกเท่านั้น โปรแกรมไม่ใส่ค่ามาตรฐานให้ หลัง apply วัด cover จากเหล็กที่ Tekla สร้าง ถ้าคลาดเกิน 0.2 มม. แก้ให้ 1 ครั้ง แล้ววัดซ้ำ คลาดเกิน 1 มม. รายงานใน `verification`
 - Open API อ่าน `layer_order_number` และ spacing zone ของ set กลับไม่ได้ จึงไม่ได้เทียบสองค่านี้ แต่ตรวจจำนวนเหล็กและ cover จากเหล็กจริงแทน
 - cover ของ `tekla_create_rebar_set_addition` วัดและรายงานอย่างเดียว ไม่แก้อัตโนมัติ (`Modify` ของ addition ให้ผลผิด)
+- hook มาตรฐาน (90 / 135 / 180) ใช้ขนาดของ Tekla เอง ถ้าจะกำหนดมุม รัศมี หรือความยาวเอง ต้องใช้ `custom_hook` ถ้าส่งค่าเหล่านี้มากับ hook มาตรฐาน tool จะปฏิเสธ
+- `tekla_create_rebar_mesh` ตรวจหลัง apply ว่าเหล็กทุกเส้นอยู่ในชิ้น ถ้ามีเส้นที่อยู่นอกจะรายงานใน `verification` (mesh แบบ rectangular ไม่ถูกตัดตาม cover ความยาวและความกว้างจึงต้องหัก cover เอง)
+- `tekla_create_rebar_splice` ทำให้ Tekla ยืดหรือหดเหล็กทั้งสองชุด ผลลัพธ์แสดงเหล็กก่อนและหลัง splice
+- `tekla_check_rebar` อ่านอย่างเดียว ค่า `min_cover_mm` ผู้เรียกต้องกำหนดเอง ส่วน `crosses_part_surface` / `outside_part` จะรายงานเหล็กที่ยื่นเข้าชิ้นอื่นด้วย (เช่นเหล็กหนวด เหล็กทาบ)
 - tool ทุกตัวใช้พิกัด global เสมอ (mm) ไม่ขึ้นกับ work plane ใน Tekla
 - ชิ้นคอนกรีตใหม่ได้ `cast_unit_type = cast_in_place` ถ้าผู้เรียกไม่ระบุ (D17) ชิ้นวัสดุอื่นไม่ถูกตั้งค่านี้
 - `tekla_transform_objects` (หมุน / มิเรอร์) ตรวจตำแหน่งจุดของ beam, plate และ polybeam หลัง apply ส่วนวัตถุชนิดอื่นไม่ได้ตรวจ ซึ่ง preview จะเตือนไว้

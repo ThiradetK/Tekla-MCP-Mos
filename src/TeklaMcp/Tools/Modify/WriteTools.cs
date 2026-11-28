@@ -51,7 +51,7 @@ namespace TeklaMcp.Tools.Modify
         {
             "tekla_create_beam", "tekla_create_column", "tekla_create_plate", "tekla_create_bolts", "tekla_create_weld", "tekla_create_rebar",
             "tekla_create_rebar_end_detail", "tekla_create_rebar_splitter", "tekla_create_rebar_property_modifier", "tekla_create_rebar_set_addition",
-            "tekla_create_polybeam", "tekla_transform_objects", "tekla_create_grid", "tekla_create_assembly", "tekla_add_to_assembly", "tekla_modify_objects", "tekla_move_objects",
+            "tekla_create_rebar_mesh", "tekla_create_rebar_splice", "tekla_create_polybeam", "tekla_transform_objects", "tekla_create_grid", "tekla_create_assembly", "tekla_add_to_assembly", "tekla_modify_objects", "tekla_move_objects",
             "tekla_copy_objects", "tekla_delete_objects"
         };
 
@@ -121,6 +121,17 @@ namespace TeklaMcp.Tools.Modify
             foreach (var x in extra.Properties()) p[x.Name] = x.Value;
             return p;
         }
+
+        internal static JObject HookSchema(string d) => S.Object(new JObject
+        {
+            ["shape"] = S.String("Hook shape. Standard shapes use Tekla's own dimensions.", new[] { "no_hook", "hook_90_degrees", "hook_135_degrees", "hook_180_degrees", "custom_hook" }),
+            ["angle_deg"] = S.Number("custom_hook only: angle, degrees."), ["radius_mm"] = S.Number("custom_hook only: bend radius, mm.", 0.1), ["length_mm"] = S.Number("custom_hook only: straight length, mm.", 0.1)
+        }, "shape");
+
+        private static JObject EndOffset(string d) => S.Object(new JObject
+        {
+            ["type"] = S.String("cover_thickness or leg_length.", new[] { "cover_thickness", "leg_length" }), ["value_mm"] = S.Number("Value, mm.")
+        }, "type", "value_mm");
 
         private static JObject Cranking(bool splitter)
         {
@@ -253,9 +264,57 @@ namespace TeklaMcp.Tools.Modify
                     ["grade"] = S.String("Rebar grade, e.g. \"SD40\"."), ["size"] = S.String("Rebar size, e.g. \"16\"."),
                     ["name"] = S.String("Rebar name."), ["class"] = S.Integer("Class number.", 0),
                     ["start_mm"] = Pt("group: distribution start point"), ["end_mm"] = Pt("group: distribution end point"),
-                    ["spacing_mm"] = S.Number("group: target spacing, mm.", 1)
+                    ["spacing_mm"] = S.Number("group: spacing, mm.", 1),
+                    ["spacings_mm"] = S.Array(S.Number("mm"), "group: several spacings (e.g. exact_spacings)."),
+                    ["spacing_type"] = S.String("group: default target_space.", new[] { "target_space", "exact_spacings", "exact_space_flex_at_start", "exact_space_flex_at_end", "exact_space_flex_at_both", "exact_space_flex_at_middle" }),
+                    ["exclude_type"] = S.String("group: bars left out.", new[] { "none", "first", "last", "both" }),
+                    ["start_from_plane_offset_mm"] = S.Number("group: from-plane offset at the start, mm."), ["end_from_plane_offset_mm"] = S.Number("group: from-plane offset at the end, mm."),
+                    ["start_hook"] = HookSchema("single/group: start hook"), ["end_hook"] = HookSchema("single/group: end hook"),
+                    ["start_offset"] = EndOffset("single/group: start offset"), ["end_offset"] = EndOffset("single/group: end offset"),
+                    ["on_plane_offsets_mm"] = S.Array(S.Number("mm"), "single/group: on-plane offsets (cover per polygon leg), mm. Default [0]."),
+                    ["from_plane_offset_mm"] = S.Number("single/group: from-plane offset, mm."),
+                    ["numbering_series"] = Series("single/group: numbering series."), ["uda"] = Uda()
                 },
                 new[] { "father_part_guid", "grade", "size" }, "create_rebar");
+
+            yield return new WorkerWriteTool(w, "tekla_create_rebar_mesh", "Create rebar mesh",
+                "Create a reinforcement mesh in a concrete part. catalog_name = a mesh from the mesh catalog (tekla_list_catalog kind=mesh; grade, sizes and spacings come from it), " +
+                "or give grade, longitudinal_size, cross_size, longitudinal_spacing_mm, cross_spacing_mm for a user-defined mesh. start_mm -> end_mm is the longitudinal direction. " +
+                "Cover, offsets, overhangs and hooks come only from the caller. After apply the bars are checked to lie inside the part.",
+                ToolLevel.Write, new JObject
+                {
+                    ["father_part_guid"] = S.String("Concrete part GUID."),
+                    ["mesh_type"] = S.String("Mesh shape.", new[] { "rectangular", "polygon" }),
+                    ["catalog_name"] = S.String("Mesh catalog name (e.g. \"A13\"). Omit for a user-defined mesh."),
+                    ["grade"] = S.String("User-defined mesh: grade."), ["longitudinal_size"] = S.String("User-defined: longitudinal bar size."), ["cross_size"] = S.String("User-defined: cross bar size."),
+                    ["longitudinal_spacing_mm"] = S.Array(S.Number("mm"), "User-defined: longitudinal spacing(s), mm."), ["cross_spacing_mm"] = S.Array(S.Number("mm"), "User-defined: cross spacing(s), mm."),
+                    ["polygon_mm"] = S.Array(S.Array(S.Number("mm"), "[x, y, z]"), "polygon: mesh outline (3-99 points, global mm)."),
+                    ["length_mm"] = S.Number("rectangular: length, mm.", 1), ["width_mm"] = S.Number("rectangular: width, mm.", 1),
+                    ["start_mm"] = Pt("Longitudinal direction start"), ["end_mm"] = Pt("Longitudinal direction end"),
+                    ["cross_bar_location"] = S.String("Cross bars above or below the longitudinal bars.", new[] { "above", "below" }),
+                    ["left_overhang_longitudinal_mm"] = S.Number("mm"), ["right_overhang_longitudinal_mm"] = S.Number("mm"),
+                    ["left_overhang_cross_mm"] = S.Number("mm"), ["right_overhang_cross_mm"] = S.Number("mm"),
+                    ["on_plane_offsets_mm"] = S.Array(S.Number("mm"), "On-plane offsets (edge cover), mm."),
+                    ["from_plane_offset_mm"] = S.Number("Offset from the part surface, mm (sign gives the side)."),
+                    ["start_offset"] = EndOffset("start offset"), ["end_offset"] = EndOffset("end offset"),
+                    ["start_hook"] = HookSchema("start hook (default no_hook)"), ["end_hook"] = HookSchema("end hook (default no_hook)"),
+                    ["cut_by_father_part_cuts"] = S.Boolean("Default false."),
+                    ["bend_radius_mm"] = S.Number("Bend radius, mm. Default: from the rebar catalog for the mesh grade + longitudinal size; required when that is not in the rebar catalog.", 0.1),
+                    ["name"] = S.String("Name."), ["class"] = S.Integer("Class.", 0), ["numbering_series"] = Series("Numbering series.")
+                },
+                new[] { "father_part_guid", "mesh_type", "start_mm", "end_mm", "cross_bar_location", "left_overhang_longitudinal_mm", "right_overhang_longitudinal_mm",
+                        "left_overhang_cross_mm", "right_overhang_cross_mm", "on_plane_offsets_mm", "from_plane_offset_mm", "start_offset", "end_offset" }, "create_rebar_mesh");
+
+            yield return new WorkerWriteTool(w, "tekla_create_rebar_splice", "Create rebar splice",
+                "Splice two rebar groups or single rebars (lap, muff or weld). Tekla extends or shortens the bars; the result shows both rebars before and after.",
+                ToolLevel.Write, new JObject
+                {
+                    ["rebar1_guid"] = S.String("First rebar group / single rebar."), ["rebar2_guid"] = S.String("Second rebar group / single rebar."),
+                    ["type"] = S.String("Splice type.", new[] { "lap_right", "lap_left", "lap_both", "muff", "weld" }),
+                    ["lap_length_mm"] = S.Number("Lap length, mm (lap types).", 0.1), ["offset_mm"] = S.Number("Splice offset, mm."),
+                    ["clearance_mm"] = S.Number("Clearance, mm."), ["bar_positions"] = S.String("Bar positions.", new[] { "on_top", "parallel" })
+                },
+                new[] { "rebar1_guid", "rebar2_guid", "type", "offset_mm", "bar_positions" }, "create_rebar_splice");
 
             yield return new WorkerWriteTool(w, "tekla_create_rebar_end_detail", "Create rebar end detail modifier",
                 "Add an end detail modifier (hook, cranking or threading) to the bar ends of a rebar set that the curve crosses. Standard hook shapes use Tekla's own dimensions; give angle/radius/length with custom_hook. Values not given are left to Tekla.",

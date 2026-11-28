@@ -51,6 +51,8 @@ namespace TeklaMcp.Tekla
                     case "create_rebar_set_addition": return _rebar.CreateAddition(m, p, apply);
                     case "create_grid": return CreateGrid(m, p, apply);
                     case "create_polybeam": return CreatePolybeam(m, p, apply);
+                    case "create_rebar_mesh": return CreateMesh(m, p, apply);
+                    case "create_rebar_splice": return CreateSplice(m, p, apply);
                     case "transform": return Transform(m, p, apply);
                     case "set_project_info": return SetProjectInfo(m, p, apply);
                     case "assemble": return Assemble(m, p, apply);
@@ -184,45 +186,8 @@ namespace TeklaMcp.Tekla
         {
             string kind = (string)p["kind"] ?? "set"; // Phase 9: rebar set is the default
             if (kind == "set") return _rebar.CreateSet(m, p, apply);
-            var father = Part(m, (string)p["father_part_guid"], "father_part_guid");
-            var pts = Points(p, "points_mm", 2, 99);
-            string grade = (string)p["grade"], size = (string)p["size"];
-            var cat = _query.CatalogRows("rebar").FirstOrDefault(r => string.Equals((string)r["grade"], grade, StringComparison.OrdinalIgnoreCase) && string.Equals((string)r["size"], size, StringComparison.OrdinalIgnoreCase));
-            if (cat == null) throw Invalid("Rebar " + grade + " " + size + " is not in the rebar catalog. Use tekla_list_catalog kind=rebar.");
-            grade = (string)cat["grade"]; size = (string)cat["size"];
-            var planned = new JObject
-            {
-                ["type"] = kind == "group" ? "RebarGroup" : "SingleRebar", ["father_part_guid"] = Guid(father),
-                ["grade"] = grade, ["size"] = size, ["name"] = (string)p["name"] ?? "", ["class"] = (int?)p["class"] ?? 1,
-                ["points_mm"] = new JArray(pts.Select(TeklaQuery.P))
-            };
-            T3D.Point gs = null, ge = null; double spacing = 0;
-            if (kind == "group")
-            {
-                gs = Point(p, "start_mm"); ge = Point(p, "end_mm"); spacing = Positive(p, "spacing_mm");
-                if (Dist(gs, ge) < 1) throw Invalid("start_mm and end_mm must differ.");
-                planned["start_mm"] = TeklaQuery.P(gs); planned["end_mm"] = TeklaQuery.P(ge); planned["spacing_mm"] = spacing;
-                planned["bar_count_estimate"] = (int)Math.Floor(Dist(gs, ge) / spacing) + 1;
-            }
-            else if (kind != "single") throw Invalid("kind must be set, single or group.");
-            string what = (kind == "group" ? "rebar group (~" + planned["bar_count_estimate"] + " bars)" : "single rebar") + " " + grade + " " + size;
-            if (!apply) return Preview("Create " + what + " in part " + Guid(father) + ".", planned);
-
-            var polygon = new TSM.Polygon();
-            foreach (var pt in pts) polygon.Points.Add(pt);
-            TSM.Reinforcement r;
-            if (kind == "group")
-            {
-                var g = new TSM.RebarGroup { StartPoint = gs, EndPoint = ge, Size = size, SpacingType = TSM.BaseRebarGroup.RebarGroupSpacingTypeEnum.SPACING_TYPE_TARGET_SPACE };
-                g.Polygons.Add(polygon); g.Spacings.Add(spacing);
-                r = g;
-            }
-            else r = new TSM.SingleRebar { Polygon = polygon, Size = size };
-            r.Father = father; r.Grade = grade; r.Name = (string)planned["name"]; r.Class = (int)planned["class"];
-            r.OnPlaneOffsets = new ArrayList { 0.0 };
-            r.RadiusValues = new ArrayList { (double)cat["bend_radius_mm"] }; // RebarGroup.Insert throws "Required information missing - RadiusValues" without it
-            if (!r.Insert()) throw new TeklaException("insert_failed", "Tekla refused to insert the rebar.");
-            return Created(m, r, planned, "Created " + what + ".");
+            if (kind != "single" && kind != "group") throw Invalid("kind must be set, single or group.");
+            return CreateBars(m, p, apply, kind);
         }
 
         private JObject CreateGrid(TSM.Model m, JObject p, bool apply)
@@ -762,7 +727,7 @@ namespace TeklaMcp.Tekla
             if (o is TSM.RebarGroup rg) { actual["start_mm"] = TeklaQuery.P(rg.StartPoint); actual["end_mm"] = TeklaQuery.P(rg.EndPoint); }
             var mism = Compare(planned, actual, "profile", "material", "name", "class");
             foreach (var k in new[] { "start_mm", "end_mm" })
-                if (planned[k] != null && (actual[k] == null || Dist(TeklaQuery.Pt(planned[k]), TeklaQuery.Pt(actual[k])) > Tol))
+                if (planned[k] != null && !(o is TSM.RebarMesh) && (actual[k] == null || Dist(TeklaQuery.Pt(planned[k]), TeklaQuery.Pt(actual[k])) > Tol))
                     mism.Add(k + ": expected " + planned[k].ToString(Newtonsoft.Json.Formatting.None) + ", read back " + (actual[k]?.ToString(Newtonsoft.Json.Formatting.None) ?? "null"));
             if (o is TSM.Reinforcement re) { if (!SameText(re.Grade, (string)planned["grade"])) mism.Add("grade read back '" + re.Grade + "'"); if (!SameText(RebarSize(re), (string)planned["size"])) mism.Add("size read back '" + RebarSize(re) + "'"); }
             if (o is TSM.BoltGroup bg) { if (!SameText(bg.BoltStandard, (string)planned["bolt_standard"])) mism.Add("bolt_standard read back '" + bg.BoltStandard + "'"); if (Math.Abs(bg.BoltSize - (double)planned["bolt_size_mm"]) > 0.01) mism.Add("bolt_size read back " + bg.BoltSize); }

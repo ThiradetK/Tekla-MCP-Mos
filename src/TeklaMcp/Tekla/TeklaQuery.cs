@@ -248,7 +248,19 @@ namespace TeklaMcp.Tekla
                         ["nominal_diameter_mm"] = re.Current.NominalDiameter, ["bend_radius_mm"] = re.Current.BendRadius, ["weight_kg_m"] = re.Current.WeightPerLenght, ["area_mm2"] = re.Current.CrossSectionArea
                     });
                     break;
-                default: throw new TeklaException("invalid_kind", "kind must be profile, material, bolt or rebar.");
+                case "mesh":
+                    var mi = cat.GetMeshItems();
+                    while (mi.MoveNext()) rows.Add(new JObject
+                    {
+                        ["name"] = mi.Current.Name, ["grade"] = mi.Current.Grade,
+                        ["longitudinal_size"] = mi.Current.DiameterLongitudinal, ["longitudinal_spacing_mm"] = mi.Current.DistanceLongitudinal,
+                        ["cross_size"] = mi.Current.DiameterCross, ["cross_spacing_mm"] = mi.Current.DistanceCross,
+                        ["length_mm"] = mi.Current.Length, ["width_mm"] = mi.Current.Width,
+                        ["left_overhang_longitudinal_mm"] = mi.Current.LeftOverhangLongitudinal, ["right_overhang_longitudinal_mm"] = mi.Current.RightOverhangLongitudinal,
+                        ["left_overhang_cross_mm"] = mi.Current.LeftOverhangCross, ["right_overhang_cross_mm"] = mi.Current.RightOverhangCross
+                    });
+                    break;
+                default: throw new TeklaException("invalid_kind", "kind must be profile, material, bolt, rebar or mesh.");
             }
             _catalogCache[kind] = rows;
             return rows;

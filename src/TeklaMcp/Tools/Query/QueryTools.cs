@@ -113,6 +113,20 @@ namespace TeklaMcp.Tools.Query
                 "rebar_details", null,
                 r => r["type"] + " " + r["guid"] + (r["bars"] != null ? ": " + r["bars"]["number_of_bars"] + " bar(s), " + r["bars"]["weight_kg"] + " kg." : "."));
 
+            yield return new WorkerTool(w, "tekla_check_rebar", "Check reinforcement",
+                "Check bars of parts, rebar sets or rebars against their part's solid: cover below min_cover_mm (your value), bars crossing the part surface, bars outside the part, " +
+                "invalid geometry. Cover = smallest distance from the bar centre line to a part face minus the bar radius (openings in faces are not surface). Bars continuing into other parts are listed separately. Max " + TeklaRebar.MaxCheckBars + " rebar objects per call." + Global,
+                S.Object(ObjectFilter.Merge(new JObject
+                {
+                    ["guids"] = S.Array(S.String("GUID"), "Parts, rebar sets or rebars (1-500)."),
+                    ["min_cover_mm"] = S.Number("Minimum cover to check against, mm.", 0),
+                    ["issues_only"] = S.Boolean("Return only bars with issues. Default true."),
+                    ["extensions_are_issues"] = S.Boolean("Default false: a bar that continues into another part (starter bar, lap) is listed in extends_into_parts, not as an issue. true = report it as crosses_part_surface / outside_part.")
+                }, Paging(500)), "guids", "min_cover_mm"),
+                "check_rebar",
+                a => { Count(a["guids"], 1, 500, "guids"); return a; },
+                r => "Checked " + r["checked_rebar_objects"] + " rebar object(s): " + string.Join(", ", ((JObject)r["issue_counts"]).Properties().Select(x => x.Value + " " + x.Name)) + ".");
+
             yield return new WorkerTool(w, "tekla_get_project_info", "Get project information",
                 "Project information of the open model (name, project_number, builder, object, address, designer, description, dates, info1/2, location, town, region, country, postal code/box) and its user-defined string attributes.",
                 S.Object(), "project_info", null,
@@ -123,7 +137,7 @@ namespace TeklaMcp.Tools.Query
                 "Use it to check a profile/material name before creating objects.",
                 S.Object(ObjectFilter.Merge(new JObject
                 {
-                    ["kind"] = S.String("Catalog to list.", new[] { "profile", "material", "bolt", "rebar" }),
+                    ["kind"] = S.String("Catalog to list (mesh = rebar mesh catalog).", new[] { "profile", "material", "bolt", "rebar", "mesh" }),
                     ["filter"] = S.String("Name filter with * and ? wildcards (e.g. \"WF400*\", \"SS*\").")
                 }, Paging(1000)), "kind"),
                 "catalog",
