@@ -31,6 +31,24 @@ namespace TeklaMcp.Tests
         }
 
         [Fact]
+        public void Tools_Phase12AreRegisteredAndBatchable()
+        {
+            var tools = WriteTools.Create(null).ToList();
+            foreach (var n in new[] { "tekla_create_cut", "tekla_create_fitting", "tekla_create_edge_chamfer" })
+            {
+                Assert.Contains(n, WriteTools.BatchStepNames);
+                Assert.Contains(n, BatchTool.CreatingTools);
+            }
+            Assert.Contains("tekla_remove_from_assembly", WriteTools.BatchStepNames);
+            Assert.DoesNotContain("tekla_remove_from_assembly", BatchTool.CreatingTools);
+            var plate = tools.Single(t => t.Name == "tekla_create_plate").InputSchema;
+            Assert.NotNull(plate["properties"]["contour_points"]);
+            Assert.DoesNotContain("contour_mm", ((JArray)plate["required"]).Values<string>());   // contour_mm or contour_points
+            Assert.NotNull(tools.Single(t => t.Name == "tekla_modify_objects").InputSchema["properties"]["set"]["properties"]["contour_points"]);
+            Assert.Contains(TeklaMcp.Tools.Query.QueryTools.Create(null), t => t.Name == "tekla_get_part_features");
+        }
+
+        [Fact]
         public void Tools_Phase10AreRegisteredAndBatchable()
         {
             var tools = WriteTools.Create(null).ToList();

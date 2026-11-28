@@ -114,9 +114,10 @@ namespace TeklaMcp.Tekla
 
         // ================= polybeam =================
 
-        private JObject CreatePolybeam(TSM.Model m, JObject p, bool apply)
+        /// <summary>contour_points [{ point_mm, chamfer? }] for polybeams and plates (Phase 12: plate chamfers).</summary>
+        private static List<(T3D.Point pt, TSM.Chamfer ch, JObject json)> ContourPoints(JToken t, int min)
         {
-            if (!(p["contour_points"] is JArray cps) || cps.Count < 2 || cps.Count > 99) throw Invalid("contour_points must contain 2-99 points.");
+            if (!(t is JArray cps) || cps.Count < min || cps.Count > 99) throw Invalid("contour_points must contain " + min + "-99 points.");
             var pts = new List<(T3D.Point pt, TSM.Chamfer ch, JObject json)>();
             for (int i = 0; i < cps.Count; i++)
             {
@@ -137,6 +138,23 @@ namespace TeklaMcp.Tekla
                 }
                 pts.Add((pt, ch, j));
             }
+            return pts;
+        }
+
+        /// <summary>Read-back of contour points with chamfers (same keys as contour_points).</summary>
+        private static JArray ContourJson(TSM.Contour c) => new JArray(c.ContourPoints.OfType<TSM.ContourPoint>().Select(cp => new JObject
+        {
+            ["point_mm"] = TeklaQuery.P(cp),
+            ["chamfer"] = new JObject
+            {
+                ["type"] = (cp.Chamfer?.Type ?? TSM.Chamfer.ChamferTypeEnum.CHAMFER_NONE).ToString().Replace("CHAMFER_", "").ToLowerInvariant(),
+                ["x_mm"] = cp.Chamfer?.X ?? 0, ["y_mm"] = cp.Chamfer?.Y ?? 0, ["dz1_mm"] = cp.Chamfer?.DZ1 ?? 0, ["dz2_mm"] = cp.Chamfer?.DZ2 ?? 0
+            }
+        }));
+
+        private JObject CreatePolybeam(TSM.Model m, JObject p, bool apply)
+        {
+            var pts = ContourPoints(p["contour_points"], 2);
             var type0 = Enum<TSM.PolyBeam.PolyBeamTypeEnum>((string)p["polybeam_type"] ?? "beam", "polybeam_type");
             var attrs = PartAttributes(m, p, create: true, offsetsAllowed: false);
             var planned = PlannedPart(attrs);
@@ -151,15 +169,7 @@ namespace TeklaMcp.Tekla
             if (!pb.Insert()) throw new TeklaException("insert_failed", "Tekla refused to insert the polybeam.");
             return Created(m, pb, planned, "Created " + what + ".", (row, mism) =>
             {
-                var actual = new JArray(pb.Contour.ContourPoints.OfType<TSM.ContourPoint>().Select(cp => new JObject
-                {
-                    ["point_mm"] = TeklaQuery.P(cp),
-                    ["chamfer"] = new JObject
-                    {
-                        ["type"] = (cp.Chamfer?.Type ?? TSM.Chamfer.ChamferTypeEnum.CHAMFER_NONE).ToString().Replace("CHAMFER_", "").ToLowerInvariant(),
-                        ["x_mm"] = cp.Chamfer?.X ?? 0, ["y_mm"] = cp.Chamfer?.Y ?? 0, ["dz1_mm"] = cp.Chamfer?.DZ1 ?? 0, ["dz2_mm"] = cp.Chamfer?.DZ2 ?? 0
-                    }
-                }));
+                var actual = ContourJson(pb.Contour);
                 row["contour_points"] = actual;
                 TeklaRebar.Match(planned["contour_points"], actual, "contour_points", mism);
                 if (pb.Type != type0) mism.Add("polybeam_type read back " + pb.Type);
@@ -172,7 +182,7 @@ namespace TeklaMcp.Tekla
         private void ExtraChanges(TSM.Model m, TSM.ModelObject o, JObject set, JObject fields, List<string> unsupported)
         {
             if (set["phase"] != null) fields["phase"] = ChangeJ(o.GetPhase(out TSM.Phase ph) ? (JToken)ph.PhaseNumber : null, PartExtras(m, new JObject { ["phase"] = set["phase"] }, null, false, false)["phase"]);
-            var partOnly = new[] { "cast_unit_type", "part_number", "assembly_number", "pour_phase", "start_offset_mm", "end_offset_mm", "start_mm", "end_mm", "contour_mm" };
+            var partOnly = new[] { "cast_unit_type", "part_number", "assembly_number", "pour_phase", "start_offset_mm", "end_offset_mm", "start_mm", "end_mm", "contour_mm", "contour_points" };
             if (!(o is TSM.Part part))
             {
                 var bad = partOnly.Where(k => set[k] != null).ToList();
@@ -198,6 +208,14 @@ namespace TeklaMcp.Tekla
                 var pts = Points(set, "contour_mm", part is TSM.PolyBeam ? 2 : 3, 99);
                 fields["contour_mm"] = ChangeJ(new JArray(c.ContourPoints.OfType<T3D.Point>().Select(TeklaQuery.P)), new JArray(pts.Select(TeklaQuery.P)));
             }
+            if (set["contour_points"] != null)
+            {
+                if (set["contour_mm"] != null) throw Invalid("give contour_mm or contour_points, not both.");
+                var c = ContourOf(part);
+                if (c == null) { unsupported.Add(Guid(o) + ": contour_points applies to plates and polybeams only"); return; }
+                var cps = ContourPoints(set["contour_points"], part is TSM.PolyBeam ? 2 : 3);
+                fields["contour_points"] = ChangeJ(ContourJson(c), new JArray(cps.Select(x => x.json)));
+            }
         }
 
         private static TSM.Contour ContourOf(TSM.Part p) => p is TSM.ContourPlate cp ? cp.Contour : p is TSM.PolyBeam pb ? pb.Contour : null;
@@ -222,6 +240,12 @@ namespace TeklaMcp.Tekla
                     foreach (var pt in fields["contour_mm"]["to"]) c.AddContourPoint(new TSM.ContourPoint(TeklaQuery.Pt(pt), null));
                     if (part is TSM.ContourPlate cp) cp.Contour = c; else if (part is TSM.PolyBeam pb) pb.Contour = c;
                 }
+                if (fields["contour_points"] != null)
+                {
+                    var c = new TSM.Contour();
+                    foreach (var (pt, ch, _) in ContourPoints(fields["contour_points"]["to"], 2)) c.AddContourPoint(new TSM.ContourPoint(pt, ch ?? new TSM.Chamfer()));
+                    if (part is TSM.ContourPlate cp) cp.Contour = c; else if (part is TSM.PolyBeam pb) pb.Contour = c;
+                }
             }
             if (fields["phase"] != null) SetPhase(o, new JObject { ["phase"] = fields["phase"]["to"] });
         }
@@ -236,6 +260,7 @@ namespace TeklaMcp.Tekla
                 case "start_mm": return (p as TSM.Beam) == null ? null : TeklaQuery.P(((TSM.Beam)p).StartPoint);
                 case "end_mm": return (p as TSM.Beam) == null ? null : TeklaQuery.P(((TSM.Beam)p).EndPoint);
                 case "contour_mm": var c = ContourOf(p); return c == null ? null : new JArray(c.ContourPoints.OfType<T3D.Point>().Select(TeklaQuery.P));
+                case "contour_points": var cc = ContourOf(p); return cc == null ? null : ContourJson(cc);
                 default: return ExtraKeys.Contains(name) ? PartFields(p)[name] : null;
             }
         }

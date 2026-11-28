@@ -436,6 +436,9 @@ namespace TeklaMcp.Tekla
                     r["name"] = asm.Name; r["assembly_pos"] = Str(o, "ASSEMBLY_POS");
                     if (asm.GetMainPart() is TSM.ModelObject main) r["main_part_guid"] = main.Identifier.GUID.ToString();
                     break;
+                case TSM.Boolean bo:
+                    if (bo.Father != null) r["father_part_guid"] = bo.Father.Identifier.GUID.ToString();
+                    break;
                 case TSM.BaseComponent c:
                     r["name"] = c.Name; r["number"] = c.Number;
                     break;

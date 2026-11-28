@@ -51,7 +51,7 @@ namespace TeklaMcp.Tools.Modify
         {
             "tekla_create_beam", "tekla_create_column", "tekla_create_plate", "tekla_create_bolts", "tekla_create_weld", "tekla_create_rebar",
             "tekla_create_rebar_end_detail", "tekla_create_rebar_splitter", "tekla_create_rebar_property_modifier", "tekla_create_rebar_set_addition",
-            "tekla_create_rebar_mesh", "tekla_create_rebar_splice", "tekla_create_polybeam", "tekla_transform_objects", "tekla_create_grid", "tekla_create_assembly", "tekla_add_to_assembly", "tekla_modify_objects", "tekla_move_objects",
+            "tekla_create_rebar_mesh", "tekla_create_rebar_splice", "tekla_create_polybeam", "tekla_create_cut", "tekla_create_fitting", "tekla_create_edge_chamfer", "tekla_remove_from_assembly", "tekla_transform_objects", "tekla_create_grid", "tekla_create_assembly", "tekla_add_to_assembly", "tekla_modify_objects", "tekla_move_objects",
             "tekla_copy_objects", "tekla_delete_objects"
         };
 
@@ -148,6 +148,28 @@ namespace TeklaMcp.Tools.Modify
 
         private static JObject Merge(JObject a, JObject b) { var r = (JObject)a.DeepClone(); foreach (var x in b.Properties()) r[x.Name] = x.Value.DeepClone(); return r; }
 
+        private static JObject ContourPoints(string d) => S.Array(S.Object(new JObject
+        {
+            ["point_mm"] = Pt("Point"),
+            ["chamfer"] = S.Object(new JObject
+            {
+                ["type"] = S.String("Chamfer type.", new[] { "none", "line", "rounding", "arc", "arc_point", "square", "square_parallel", "line_and_arc" }),
+                ["x_mm"] = S.Number("Chamfer dimension, mm."), ["y_mm"] = S.Number("Second dimension, mm."),
+                ["dz1_mm"] = S.Number("DZ1, mm."), ["dz2_mm"] = S.Number("DZ2, mm.")
+            }, "type")
+        }, "point_mm"), d);
+
+        private static JObject PlaneProps(JObject extra)
+        {
+            var p = new JObject
+            {
+                ["father_part_guid"] = S.String("Part GUID."),
+                ["plane_origin_mm"] = Pt("Point on the plane"), ["plane_axis_x"] = Pt("First direction in the plane"), ["plane_axis_y"] = Pt("Second direction in the plane")
+            };
+            foreach (var x in extra.Properties()) p[x.Name] = x.Value;
+            return p;
+        }
+
         private static JObject Series(string d) => S.Object(new JObject { ["prefix"] = S.String("Numbering prefix."), ["start_number"] = S.Integer("Start number.", 0) }, "prefix", "start_number");
 
         /// <summary>Phase 10 part fields (create and modify).</summary>
@@ -194,25 +216,20 @@ namespace TeklaMcp.Tools.Modify
                 new[] { "base_mm", "profile", "material" }, "create_column");
 
             yield return new WorkerWriteTool(w, "tekla_create_plate", "Create contour plate",
-                "Create a contour plate from 3+ corner points; profile gives the thickness (e.g. \"PL20\").", ToolLevel.Write,
-                PartProps(new JObject { ["contour_mm"] = S.Array(S.Array(S.Number("mm"), "[x, y, z]"), "Contour points (3-99), global mm.") }),
-                new[] { "contour_mm", "profile", "material" }, "create_plate");
+                "Create a contour plate from 3+ corner points (contour_mm, or contour_points with corner chamfers); profile gives the thickness (e.g. \"PL20\").", ToolLevel.Write,
+                PartProps(new JObject
+                {
+                    ["contour_mm"] = S.Array(S.Array(S.Number("mm"), "[x, y, z]"), "Contour points (3-99), global mm."),
+                    ["contour_points"] = ContourPoints("Instead of contour_mm: contour points with corner chamfers (3-99).")
+                }),
+                new[] { "profile", "material" }, "create_plate");
 
             yield return new WorkerWriteTool(w, "tekla_create_polybeam", "Create polybeam",
                 "Create a polybeam (continuous beam along a polyline) from 2-99 contour points; each point may carry a chamfer (line, rounding, arc, ...). " +
                 "polybeam_type: beam (default), column, panel, strip_footing.", ToolLevel.Write,
                 PartProps(new JObject
                 {
-                    ["contour_points"] = S.Array(S.Object(new JObject
-                    {
-                        ["point_mm"] = Pt("Point"),
-                        ["chamfer"] = S.Object(new JObject
-                        {
-                            ["type"] = S.String("Chamfer type.", new[] { "none", "line", "rounding", "arc", "arc_point", "square", "square_parallel", "line_and_arc" }),
-                            ["x_mm"] = S.Number("Chamfer dimension, mm."), ["y_mm"] = S.Number("Second dimension, mm."),
-                            ["dz1_mm"] = S.Number("DZ1, mm."), ["dz2_mm"] = S.Number("DZ2, mm.")
-                        }, "type")
-                    }, "point_mm"), "Contour points (2-99), global mm."),
+                    ["contour_points"] = ContourPoints("Contour points (2-99), global mm."),
                     ["polybeam_type"] = S.String("Default beam.", new[] { "beam", "column", "panel", "strip_footing" })
                 }),
                 new[] { "contour_points", "profile", "material" }, "create_polybeam");
@@ -402,6 +419,7 @@ namespace TeklaMcp.Tools.Modify
                         ["position"] = Position(), ["size"] = S.String("New rebar size."), ["grade"] = S.String("New rebar grade."), ["uda"] = Uda(),
                         ["start_mm"] = Pt("New beam/column start point"), ["end_mm"] = Pt("New beam/column end point"),
                         ["contour_mm"] = S.Array(S.Array(S.Number("mm"), "[x, y, z]"), "New plate/polybeam contour (drops existing chamfers)."),
+                        ["contour_points"] = ContourPoints("New plate/polybeam contour with corner chamfers."),
                         ["coordinate_x"] = S.String("Grid X coordinates."), ["coordinate_y"] = S.String("Grid Y coordinates."), ["coordinate_z"] = S.String("Grid Z levels."),
                         ["label_x"] = S.String("Grid X labels."), ["label_y"] = S.String("Grid Y labels."), ["label_z"] = S.String("Grid Z labels.")
                     }, PartExtras(true)))
@@ -417,6 +435,42 @@ namespace TeklaMcp.Tools.Modify
                 "Copy objects by a vector (global mm); count > 1 makes repeated copies at 1x, 2x, ... the vector. Returns the new GUIDs.", ToolLevel.Write,
                 new JObject { ["guids"] = Guids("Objects to copy."), ["vector_mm"] = Pt("Copy vector"), ["count"] = S.Integer("Number of copies (1-20). Default 1.", 1, 20) },
                 new[] { "guids", "vector_mm" }, "copy");
+
+            yield return new WorkerWriteTool(w, "tekla_create_cut", "Create cut",
+                "Cut a part. cut_type=part: a cutter of profile (beam from start_mm to end_mm, or plate from contour_mm) removes its volume (Tekla boolean cut; the temporary cutter part is deleted). " +
+                "cut_type=plane: cut the part with a plane (cannot lengthen the part). After apply the part volume must go down.", ToolLevel.Write,
+                PlaneProps(new JObject
+                {
+                    ["cut_type"] = S.String("part or plane.", new[] { "part", "plane" }),
+                    ["profile"] = S.String("part: cutter profile (e.g. \"300*300\", \"PL200\")."),
+                    ["start_mm"] = Pt("part: beam cutter start"), ["end_mm"] = Pt("part: beam cutter end"),
+                    ["contour_mm"] = S.Array(S.Array(S.Number("mm"), "[x, y, z]"), "part: plate cutter outline (3-99 points)."),
+                    ["position"] = Position()
+                }), new[] { "father_part_guid", "cut_type" }, "create_cut");
+
+            yield return new WorkerWriteTool(w, "tekla_create_fitting", "Create fitting",
+                "Fit a part end to a plane (the end is extended or shortened to the plane).", ToolLevel.Write,
+                PlaneProps(new JObject()), new[] { "father_part_guid", "plane_origin_mm", "plane_axis_x", "plane_axis_y" }, "create_fitting");
+
+            yield return new WorkerWriteTool(w, "tekla_create_edge_chamfer", "Create edge chamfer",
+                "Chamfer a part edge between two points on the edge. Chamfer size and end types come from the caller.", ToolLevel.Write,
+                new JObject
+                {
+                    ["father_part_guid"] = S.String("Part GUID."),
+                    ["first_end_mm"] = Pt("Edge point 1"), ["second_end_mm"] = Pt("Edge point 2"),
+                    ["chamfer"] = S.Object(new JObject
+                    {
+                        ["type"] = S.String("Chamfer type.", new[] { "line", "rounding", "arc", "arc_point", "square", "square_parallel", "line_and_arc" }),
+                        ["x_mm"] = S.Number("Chamfer dimension, mm."), ["y_mm"] = S.Number("Second dimension, mm.")
+                    }, "type", "x_mm", "y_mm"),
+                    ["first_end_type"] = S.String("Default full.", new[] { "full", "straight", "bevelled" }), ["second_end_type"] = S.String("Default full.", new[] { "full", "straight", "bevelled" }),
+                    ["first_bevel_mm"] = S.Number("Bevel at end 1, mm (bevelled)."), ["second_bevel_mm"] = S.Number("Bevel at end 2, mm (bevelled)."),
+                    ["name"] = S.String("Name.")
+                }, new[] { "father_part_guid", "first_end_mm", "second_end_mm", "chamfer" }, "create_edge_chamfer");
+
+            yield return new WorkerWriteTool(w, "tekla_remove_from_assembly", "Remove parts from assembly",
+                "Remove secondary parts from their assemblies (each becomes its own assembly). Refused for main parts and for parts with workshop welds or bolts (delete those first).", ToolLevel.Write,
+                new JObject { ["part_guids"] = Guids("Secondary parts to remove.") }, new[] { "part_guids" }, "remove_from_assembly");
 
             yield return new WorkerWriteTool(w, "tekla_transform_objects", "Rotate or mirror objects",
                 "Rotate objects about an axis (axis_point_mm + axis_direction, angle_deg, right-hand rule) or mirror them in the vertical plane through a line in the global XY plane " +

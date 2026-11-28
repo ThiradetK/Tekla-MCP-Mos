@@ -127,6 +127,12 @@ namespace TeklaMcp.Tools.Query
                 a => { Count(a["guids"], 1, 500, "guids"); return a; },
                 r => "Checked " + r["checked_rebar_objects"] + " rebar object(s): " + string.Join(", ", ((JObject)r["issue_counts"]).Properties().Select(x => x.Value + " " + x.Name)) + ".");
 
+            yield return new WorkerTool(w, "tekla_get_part_features", "Get part features",
+                "Cuts (part and plane), fittings, edge chamfers and weld preps on a part, its volume, and its contour points with corner chamfers (plates, polybeams)." + Global,
+                S.Object(ObjectFilter.Merge(new JObject { ["guid"] = S.String("Part GUID.") }, Paging(500)), "guid"),
+                "part_features", null,
+                r => r["total"] + " feature(s) on " + r["part"]["guid"] + "; volume " + r["volume_mm3"] + " mm3.");
+
             yield return new WorkerTool(w, "tekla_get_project_info", "Get project information",
                 "Project information of the open model (name, project_number, builder, object, address, designer, description, dates, info1/2, location, town, region, country, postal code/box) and its user-defined string attributes.",
                 S.Object(), "project_info", null,

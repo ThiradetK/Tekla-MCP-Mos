@@ -52,6 +52,10 @@ namespace TeklaMcp.Tekla
                     case "create_grid": return CreateGrid(m, p, apply);
                     case "create_polybeam": return CreatePolybeam(m, p, apply);
                     case "create_rebar_mesh": return CreateMesh(m, p, apply);
+                    case "create_cut": return CreateCut(m, p, apply);
+                    case "create_fitting": return CreateFitting(m, p, apply);
+                    case "create_edge_chamfer": return CreateEdgeChamfer(m, p, apply);
+                    case "remove_from_assembly": return RemoveFromAssembly(m, p, apply);
                     case "create_rebar_splice": return CreateSplice(m, p, apply);
                     case "transform": return Transform(m, p, apply);
                     case "set_project_info": return SetProjectInfo(m, p, apply);
@@ -92,19 +96,28 @@ namespace TeklaMcp.Tekla
 
         private JObject CreatePlate(TSM.Model m, JObject p, bool apply)
         {
-            var pts = Points(p, "contour_mm", 3, 99);
+            if (p["contour_mm"] != null && p["contour_points"] != null) throw Invalid("give contour_mm or contour_points, not both.");
+            var cps = p["contour_points"] != null ? ContourPoints(p["contour_points"], 3) : null;
+            var pts = cps != null ? cps.Select(x => x.pt).ToList() : Points(p, "contour_mm", 3, 99);
             var attrs = PartAttributes(m, p, create: true, offsetsAllowed: false);
             var planned = PlannedPart(attrs);
             planned["type"] = "ContourPlate";
-            planned["contour_mm"] = new JArray(pts.Select(TeklaQuery.P));
+            if (cps != null) planned["contour_points"] = new JArray(cps.Select(x => x.json)); else planned["contour_mm"] = new JArray(pts.Select(TeklaQuery.P));
             string what = "plate " + attrs.Profile + " " + attrs.Material + " with " + pts.Count + " contour points";
             if (!apply) return Preview("Create 1 " + what + ".", planned);
 
             var cp = new TSM.ContourPlate();
-            foreach (var pt in pts) cp.AddContourPoint(new TSM.ContourPoint(pt, null));
+            if (cps != null) foreach (var (pt, ch, _) in cps) cp.AddContourPoint(new TSM.ContourPoint(pt, ch ?? new TSM.Chamfer()));
+            else foreach (var pt in pts) cp.AddContourPoint(new TSM.ContourPoint(pt, null));
             ApplyPartAttributes(cp, attrs);
             if (!cp.Insert()) throw new TeklaException("insert_failed", "Tekla refused to insert the plate.");
-            return Created(m, cp, planned, "Created " + what + ".");
+            return Created(m, cp, planned, "Created " + what + ".", (row, mism) =>
+            {
+                if (cps == null) return;
+                var actual = ContourJson(cp.Contour);
+                row["contour_points"] = actual;
+                TeklaRebar.Match(planned["contour_points"], actual, "contour_points", mism);
+            });
         }
 
         private JObject CreateBolts(TSM.Model m, JObject p, bool apply)
@@ -439,14 +452,14 @@ namespace TeklaMcp.Tekla
                 foreach (var d in TeklaQuery.Each(rs.GetReinforcements()).Concat(TeklaQuery.Each(rs.GetRebarModifiers())).Concat(TeklaQuery.Each(rs.GetRebarSetAdditions()))) Dep(d);
             }
             foreach (var pt in objs.OfType<TSM.Part>())
-                foreach (var d in TeklaQuery.Each(pt.GetBolts()).Concat(TeklaQuery.Each(pt.GetWelds())).Concat(TeklaQuery.Each(pt.GetReinforcements())))
+                foreach (var d in TeklaQuery.Each(pt.GetBolts()).Concat(TeklaQuery.Each(pt.GetWelds())).Concat(TeklaQuery.Each(pt.GetReinforcements())).Concat(TeklaQuery.Each(pt.GetBooleans())))
                 {
                     Dep(d);
                     if (d is TSM.SingleRebar sb && sb.GetRebarSet() is TSM.RebarSet owner && !dependents.ContainsKey(Guid(owner)) && !targetSet.Contains(Guid(owner))) SetDeps(owner);
                 }
             foreach (var rs in objs.OfType<TSM.RebarSet>())
                 foreach (var d in TeklaQuery.Each(rs.GetReinforcements()).Concat(TeklaQuery.Each(rs.GetRebarModifiers())).Concat(TeklaQuery.Each(rs.GetRebarSetAdditions()))) Dep(d);
-            var preview = Preview("DELETE " + objs.Count + " object(s)" + (dependents.Count > 0 ? "; " + dependents.Count + " attached bolt/weld/rebar/rebar set object(s) may be deleted with them" : "") + ". This cannot be undone.",
+            var preview = Preview("DELETE " + objs.Count + " object(s)" + (dependents.Count > 0 ? "; " + dependents.Count + " attached bolt/weld/rebar/rebar set/cut/fitting/chamfer object(s) may be deleted with them" : "") + ". This cannot be undone.",
                 new JObject { ["attached_objects_may_be_deleted"] = new JArray(dependents.Values) });
             preview["objects"] = new JArray(objs.Select(o => { var r = TeklaQuery.Brief(o); TeklaQuery.AddQuantities(o, r); return r; }));
             Warn(preview, objs.Count + dependents.Count);
