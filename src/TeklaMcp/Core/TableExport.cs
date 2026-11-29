@@ -14,6 +14,34 @@ namespace TeklaMcp.Core
     {
         public static readonly string[] Formats = { "csv", "xlsx", "json" };
 
+        public const string OutputDirText = "Output folder, absolute path. Must be exportDir or a folder listed in allowedExportDirs (settings.json), or inside one of them; it is created if missing.";
+
+        /// <summary>
+        /// The folder to write into: exportDir when outputDir is not given, otherwise outputDir if it is (inside) exportDir or an allowed folder.
+        /// Throws ArgumentException with a user-facing message.
+        /// </summary>
+        // shortcut: junctions inside an allowed folder are followed, resolve final paths if others can create links there
+        public static string ResolveDir(Settings settings, string outputDir)
+        {
+            if (string.IsNullOrWhiteSpace(outputDir)) return settings.ExportDir;
+            string full = AbsolutePath(outputDir) ?? throw new ArgumentException("output_dir must be an absolute path: " + outputDir);
+            var allowed = new[] { settings.ExportDir }.Concat(settings.AllowedExportDirs ?? new string[0]).Select(AbsolutePath).Where(d => d != null).ToList();
+            if (!allowed.Any(d => (full.TrimEnd('\\') + "\\").StartsWith(d.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)))
+                throw new ArgumentException("output_dir is not allowed: " + full + ". Allowed folders (exportDir and allowedExportDirs in settings.json): " + string.Join("; ", allowed));
+            return full;
+        }
+
+        /// <summary>Normalized "X:\..." or "\\server\..." path; null for relative, device (\\?\, \\.\) and invalid paths.</summary>
+        private static string AbsolutePath(string path)
+        {
+            path = (path ?? "").Trim().Replace('/', '\\');
+            bool drive = path.Length >= 3 && char.IsLetter(path[0]) && path[1] == ':' && path[2] == '\\';
+            bool unc = path.StartsWith(@"\\") && !path.StartsWith(@"\\?\") && !path.StartsWith(@"\\.\");
+            if (!drive && !unc) return null;
+            try { return Path.GetFullPath(path); }
+            catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException) { return null; }
+        }
+
         /// <summary>
         /// Resolves a bare file name inside exportDir. Rejects paths, traversal, bad characters and existing files.
         /// Returns the full path or throws ArgumentException with a user-facing message.
@@ -64,23 +92,28 @@ namespace TeklaMcp.Core
 
         public static void Write(string path, string format, IList<string> columns, IList<JObject> rows, JObject meta)
         {
+            if (!Formats.Contains(format)) throw new ArgumentException("Unknown format: " + format);
             Directory.CreateDirectory(Path.GetDirectoryName(path));
-            switch (format)
-            {
-                case "csv": WriteCsv(path, columns, rows); break;
-                case "json": WriteJson(path, columns, rows, meta); break;
-                case "xlsx": WriteXlsx(path, columns, rows); break;
-                default: throw new ArgumentException("Unknown format: " + format);
-            }
+            // CreateNew: the server runs calls in parallel, so two calls can both pass the File.Exists check in ResolvePath.
+            FileStream file;
+            try { file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite); }
+            catch (IOException) when (File.Exists(path)) { throw new ArgumentException("File already exists (not overwritten): " + path); }
+            using (file)
+                switch (format)
+                {
+                    case "csv": WriteCsv(file, columns, rows); break;
+                    case "json": WriteJson(file, columns, rows, meta); break;
+                    case "xlsx": WriteXlsx(file, columns, rows); break;
+                }
         }
 
-        private static void WriteCsv(string path, IList<string> columns, IList<JObject> rows)
+        private static void WriteCsv(Stream file, IList<string> columns, IList<JObject> rows)
         {
             var sb = new StringBuilder();
             sb.AppendLine(string.Join(",", columns.Select(Csv)));
             foreach (var r in rows) sb.AppendLine(string.Join(",", columns.Select(c => Csv(Cell(r[c])))));
             // UTF-8 with BOM so Excel shows Thai text correctly.
-            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(true));
+            using (var w = new StreamWriter(file, new UTF8Encoding(true))) w.Write(sb.ToString());
         }
 
         internal static string Csv(string s)
@@ -97,13 +130,13 @@ namespace TeklaMcp.Core
             return (string)t;
         }
 
-        private static void WriteJson(string path, IList<string> columns, IList<JObject> rows, JObject meta)
+        private static void WriteJson(Stream file, IList<string> columns, IList<JObject> rows, JObject meta)
         {
             var doc = new JObject { ["meta"] = meta ?? new JObject(), ["columns"] = new JArray(columns), ["rows"] = new JArray(rows) };
-            File.WriteAllText(path, doc.ToString(Formatting.Indented), new UTF8Encoding(false));
+            using (var w = new StreamWriter(file, new UTF8Encoding(false))) w.Write(doc.ToString(Formatting.Indented));
         }
 
-        private static void WriteXlsx(string path, IList<string> columns, IList<JObject> rows)
+        private static void WriteXlsx(Stream file, IList<string> columns, IList<JObject> rows)
         {
             using (var wb = new ClosedXML.Excel.XLWorkbook())
             {
@@ -120,7 +153,7 @@ namespace TeklaMcp.Core
                     }
                 ws.Row(1).Style.Font.Bold = true;
                 ws.SheetView.FreezeRows(1);
-                wb.SaveAs(path);
+                wb.SaveAs(file);
             }
         }
     }

@@ -6,6 +6,8 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Xml;
+using System.Xml.Linq;
 using Newtonsoft.Json.Linq;
 using TSD = Tekla.Structures.Drawing;
 using Op = Tekla.Structures.Model.Operations.Operation;
@@ -29,16 +31,24 @@ namespace TeklaMcp.Tekla
         private readonly TeklaSession _session;
         public TeklaDrawingExport(TeklaSession session) { _session = session; }
 
-        /// <summary>args: folder (new), drawing_ids[], format</summary>
+        /// <summary>args: folder (new), drawing_ids[], format, settings (DWG/DXF settings file name, optional)</summary>
         public JObject Export(JObject a)
         {
-            _session.RequireModel();
+            var m = _session.RequireModel();
             string format = ((string)a["format"] ?? "pdf").ToLowerInvariant();
             if (!Formats.Contains(format)) throw Invalid("format must be pdf, dwg or dxf.");
             var ids = (a["drawing_ids"] as JArray)?.Values<string>().Distinct().ToList() ?? new List<string>();
             if (ids.Count == 0 || ids.Count > MaxDrawings) throw Invalid("drawing_ids must contain 1-" + MaxDrawings + " items (each drawing takes several seconds in Tekla's dialogs).");
             string folder = (string)a["folder"];
             if (string.IsNullOrWhiteSpace(folder) || Directory.Exists(folder) || File.Exists(folder)) throw Invalid("Output folder must be new: " + folder);
+
+            string settings = (string)a["settings"], prefix = "", suffix = "";
+            if (!string.IsNullOrWhiteSpace(settings))
+            {
+                if (format == "pdf") throw Invalid("settings is only for dwg and dxf.");
+                (settings, prefix, suffix) = ReadSettings(SettingsFolders(m.GetInfo().ModelPath), settings);
+            }
+            else settings = null;
 
             var dh = new TSD.DrawingHandler();
             if (!dh.GetConnectionStatus()) throw new TeklaException("not_connected", "The Tekla drawing API is not available.");
@@ -82,7 +92,7 @@ namespace TeklaMcp.Tekla
                         if (found.ContainsKey(t.plot.TrimEnd()) || tried.Count >= MaxTries) break;
                         tried.Add(row); exports++;
                         var before = new HashSet<string>(Directory.GetFiles(folder), StringComparer.OrdinalIgnoreCase);
-                        var log = RunMacro(SelectByRow(row) + (format == "pdf" ? PdfSteps(folder) : DwgSteps(folder, format.ToUpperInvariant())));
+                        var log = RunMacro(SelectByRow(row) + (format == "pdf" ? PdfSteps(folder) : DwgSteps(folder, format.ToUpperInvariant(), settings)));
                         bool macroFailed = log.Any(l => l.Contains(" FAIL "));
                         // A large GA sheet takes > 30 s to print: wait until the file stops growing.
                         var added = WaitForFiles(folder, before, format, TimeSpan.FromSeconds(macroFailed ? 3 : format == "pdf" ? 150 : 60));
@@ -91,9 +101,9 @@ namespace TeklaMcp.Tekla
                         seen[row] = "";
                         foreach (var f in added)
                         {
-                            string plot = Path.GetFileNameWithoutExtension(f).TrimEnd();
-                            seen[row] = plot;
-                            if (targets.Any(x => x.plot.TrimEnd().Equals(plot, StringComparison.OrdinalIgnoreCase)) && !found.ContainsKey(plot)) found[plot] = f;
+                            string plot = PlotNameOf(f, prefix, suffix);
+                            seen[row] = plot ?? Path.GetFileName(f);
+                            if (plot != null && targets.Any(x => x.plot.TrimEnd().Equals(plot, StringComparison.OrdinalIgnoreCase)) && !found.ContainsKey(plot)) found[plot] = f;
                             else { try { File.Delete(f); } catch { } }   // not requested (or a duplicate): never hand back a wrong file
                         }
                     }
@@ -119,7 +129,7 @@ namespace TeklaMcp.Tekla
             var files = Directory.GetFiles(folder);
             var r = new JObject
             {
-                ["folder"] = folder, ["format"] = format, ["elapsed_ms"] = sw.ElapsedMilliseconds, ["exports_run"] = exports, ["file_count"] = files.Length,
+                ["folder"] = folder, ["format"] = format, ["settings"] = settings, ["elapsed_ms"] = sw.ElapsedMilliseconds, ["exports_run"] = exports, ["file_count"] = files.Length,
                 ["files"] = new JArray(files.Select(f => new JObject { ["name"] = Path.GetFileName(f), ["size_bytes"] = new FileInfo(f).Length })),
                 ["drawings"] = results, ["ok"] = results.All(x => (bool)x["ok"])
             };
@@ -137,6 +147,45 @@ namespace TeklaMcp.Tekla
         internal static bool MatchesPlotName(string fileName, string plotName) =>
             !string.IsNullOrWhiteSpace(plotName) &&
             string.Equals(Path.GetFileNameWithoutExtension(fileName).TrimEnd(), plotName.TrimEnd(), StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>The plot file name in an exported file name, without the prefix and suffix of the settings file; null when they are missing.</summary>
+        internal static string PlotNameOf(string fileName, string prefix, string suffix)
+        {
+            string n = Path.GetFileNameWithoutExtension(fileName);
+            if (n.Length < prefix.Length + suffix.Length || !n.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || !n.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) return null;
+            return n.Substring(prefix.Length, n.Length - prefix.Length - suffix.Length).TrimEnd();
+        }
+
+        /// <summary>Folders that Tekla's export window reads *.dwgsetting files from, in its order (read from its metadata, spike S16).</summary>
+        private static IEnumerable<string> SettingsFolders(string modelPath)
+        {
+            var folders = new List<string> { modelPath };
+            foreach (var option in new[] { "XS_PROJECT", "XS_FIRM", "XS_SYSTEM", "XS_USER_SETTINGS_DIRECTORY" })
+            {
+                string value = "";
+                global::Tekla.Structures.TeklaStructuresSettings.GetAdvancedOption(option, ref value);
+                folders.AddRange((value ?? "").Split(';').Select(s => s.Trim()).Where(s => s.Length > 0));
+            }
+            return folders.SelectMany(f => new[] { f, Path.Combine(f, "attributes") });
+        }
+
+        /// <summary>
+        /// Finds a DWG/DXF settings file (the first folder wins, as in Tekla) and reads its file name prefix and suffix. The name is
+        /// checked here because a macro step with a wrong name can block Tekla for 60 s.
+        /// </summary>
+        internal static (string name, string prefix, string suffix) ReadSettings(IEnumerable<string> folders, string name)
+        {
+            const string ext = ".dwgsetting";
+            name = name.Trim();
+            var files = folders.Where(Directory.Exists).SelectMany(d => Directory.GetFiles(d, "*" + ext)).ToList();
+            string file = files.FirstOrDefault(f => string.Equals(Path.GetFileNameWithoutExtension(f), name, StringComparison.OrdinalIgnoreCase));
+            if (file == null)
+                throw Invalid("DWG/DXF settings '" + name + "' not found. Available: " + string.Join(", ", files.Select(Path.GetFileNameWithoutExtension).Distinct(StringComparer.OrdinalIgnoreCase)) + ".");
+            XElement attributes;
+            try { attributes = XDocument.Load(file).Root.Element("FileAttributes"); }
+            catch (XmlException ex) { throw Invalid("DWG/DXF settings file cannot be read: " + file + " (" + ex.Message + ")"); }
+            return (Path.GetFileNameWithoutExtension(file), (string)attributes?.Attribute("FilePrefix") ?? "", (string)attributes?.Attribute("FileSuffix") ?? "");
+        }
 
         private static string Esc(string s) => (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
 
@@ -160,9 +209,11 @@ namespace TeklaMcp.Tekla
             "T(\"print button\", () => pv.Find(\"AID_PDFPD_PrintButton\").As.Button.Invoke());\n" +
             "T(\"close\", () => pv.As.Window.Close());\n";
 
-        private static string DwgSteps(string folder, string type) =>
+        private static string DwgSteps(string folder, string type, string settings) =>
             "T(\"export\", () => dm.Find(\"AID_DOCMAN_ButtonExportDocument\").As.Button.Invoke());\n" +
             "var ev = wpf.View(\"DrawingExport.UIFeature.MainContentView\");\n" +
+            // The settings load in the background and also set the file type, so wait and set the folder and type after them (spike S16).
+            (settings == null ? "" : "T(\"settings\", () => ev.Find(\"AID_SettingName\").As.Selector.Select(\"" + Esc(settings) + "\"));\nSystem.Threading.Thread.Sleep(2000);\n") +
             "T(\"folder\", () => ev.Find(\"AID_DwgExport_OutputDirectoryTextBox\").As.TextBox.SetText(\"" + Esc(folder) + "\"));\n" +
             "T(\"type\", () => ev.Find(\"AID_DwgExport_FileTypesComboBox\").As.Selector.Select(\"" + type + "\"));\n" +
             "T(\"no open folder\", () => ev.Find(\"AID_DwgExport_OpenFolderWhenDoneCheckbox\").As.ToggleButton.SetIsChecked(false));\n" +

@@ -153,7 +153,9 @@ namespace TeklaMcp.Tekla
                 if (objs.Count == 0) throw new TeklaException("invalid_arguments", "No objects to check.");
                 // Phase 15 test 2026-11-29: with too many bars the time limit does not help. Tekla keeps computing with the API blocked
                 // (the slab alone, 10106 bars in a few sets, > 60 s), so the number of bars is limited before Tekla is asked.
-                int bars = AddChildren(objs, (bool?)a["include_rebar"] ?? false, (bool?)a["include_bolts"] ?? false);
+                int bars = AddChildren(objs, (bool?)a["include_rebar"] ?? false, (bool?)a["include_bolts"] ?? false, TeklaText.MaxClashBars,
+                    "More than " + TeklaText.MaxClashBars + " bars to check (all bars of each rebar set count). Tekla can stop responding for minutes; nothing was started. " +
+                    "Check fewer parts at a time (filter, bbox or guids). Rebar in a single part above the limit cannot be checked here.");
                 var checkedTypes = new JObject();
                 foreach (var grp in objs.GroupBy(o => o is TSM.Part ? "part" : o is TSM.RebarSet ? "rebar_set" : o is TSM.Reinforcement ? "rebar" : o is TSM.BoltGroup ? "bolt" : "other")) checkedTypes[grp.Key] = grp.Count();
 
@@ -208,10 +210,10 @@ namespace TeklaMcp.Tekla
         }
 
         /// <summary>
-        /// Adds the rebar and/or bolts of the parts in the list and returns the number of bars to check. Bars of a rebar set are added
+        /// Adds the rebar and/or bolts of the parts in the list and returns the number of bars (tooMany = error above maxBars). Bars of a rebar set are added
         /// as their set: both give the same clashes (spike S15), and Tekla then checks all bars of the set, also those in other parts.
         /// </summary>
-        private static int AddChildren(List<TSM.ModelObject> objs, bool rebar, bool bolts)
+        internal static int AddChildren(List<TSM.ModelObject> objs, bool rebar, bool bolts, int maxBars, string tooMany)
         {
             var seen = new HashSet<Guid>(objs.Select(o => o.Identifier.GUID));
             int bars = 0;
@@ -219,9 +221,7 @@ namespace TeklaMcp.Tekla
             {
                 var found = o is TSM.RebarSet set ? TeklaQuery.Each(set.GetReinforcements()).OfType<TSM.Reinforcement>() : new[] { o }.OfType<TSM.Reinforcement>();
                 foreach (var r in found)
-                    if ((bars += r.GetNumberOfRebars()) > TeklaText.MaxClashBars)
-                        throw new TeklaException("invalid_arguments", "More than " + TeklaText.MaxClashBars + " bars to check (all bars of each rebar set count). Tekla can stop responding for minutes; nothing was started. " +
-                            "Check fewer parts at a time (filter, bbox or guids). Rebar in a single part above the limit cannot be checked here.");
+                    if ((bars += r.GetNumberOfRebars()) > maxBars) throw new TeklaException("invalid_arguments", tooMany);
             }
             void Add(TSM.ModelObject o) { if (o != null && seen.Add(o.Identifier.GUID)) { objs.Add(o); Count(o); } }
 

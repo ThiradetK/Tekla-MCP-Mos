@@ -75,6 +75,22 @@ namespace TeklaMcp.Tests
             Assert.Equal(2, ((JArray)JObject.Parse(File.ReadAllText(Path.Combine(dir, "t.json")))["rows"]).Count);
         }
 
+        // Two calls at the same time can both pass the File.Exists check in ResolvePath (seen through MCP, 2026-11-30).
+        [Fact]
+        public void Export_Write_NeverReplacesAFile()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "teklamcp-tests", Guid.NewGuid().ToString("N"));
+            foreach (var f in TableExport.Formats)
+            {
+                string first = TableExport.ResolvePath(dir, "t", f), second = TableExport.ResolvePath(dir, "t", f);
+                TableExport.Write(first, f, new[] { "a" }, new[] { JObject.Parse("{\"a\":1}") }, new JObject());
+                var before = File.ReadAllBytes(first);
+                var ex = Assert.Throws<ArgumentException>(() => TableExport.Write(second, f, new[] { "b" }, new JObject[0], new JObject()));
+                Assert.Contains("already exists", ex.Message);
+                Assert.Equal(before, File.ReadAllBytes(first));
+            }
+        }
+
         [Fact]
         public void PlaneAxis_FromGridPlaneAxes()
         {

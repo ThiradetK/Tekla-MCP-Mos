@@ -53,7 +53,7 @@ namespace TeklaMcp.Tests
         public void Tools_AreReadLevel()
         {
             var tools = ExportTools.Create(null, new Settings()).ToList();
-            Assert.Equal(new[] { "tekla_export_ifc", "tekla_export_nc", "tekla_export_drawings" }, tools.Select(t => t.Name));
+            Assert.Equal(new[] { "tekla_export_ifc", "tekla_export_nc", "tekla_export_skp", "tekla_export_drawings" }, tools.Select(t => t.Name));
             Assert.All(tools, t => Assert.Equal(ToolLevel.Read, t.Level));
             var reg = new ToolRegistry();
             foreach (var t in tools) reg.Add(t);

@@ -12,7 +12,7 @@ namespace TeklaMcp.Tekla
 {
     /// <summary>
     /// Phase 6: model exports that only write files (the model is not changed). The server resolves a NEW folder inside
-    /// exportDir ("folder" arg) so nothing is overwritten; Tekla also writes side files (IFC: .htm, .partReport, ifc4export.js).
+    /// exportDir or output_dir ("folder" arg) so nothing is overwritten; Tekla also writes side files (IFC: .htm, .partReport, ifc4export.js).
     /// </summary>
     internal sealed class TeklaExport
     {
@@ -114,7 +114,7 @@ namespace TeklaMcp.Tekla
             return names.ToList();
         }
 
-        private static string NewFolder(JObject a)
+        internal static string NewFolder(JObject a)
         {
             string folder = (string)a["folder"];
             if (string.IsNullOrWhiteSpace(folder)) throw Invalid("folder is required.");

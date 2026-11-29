@@ -13,7 +13,7 @@ Tekla Open API **ไม่มี undo** ทุกการเปลี่ยน�
 
 | ระดับ | tool | เงื่อนไข |
 |---|---|---|
-| READ | 28 ตัว (รวม `tekla_open_drawing` ที่เปิด drawing editor อย่างเดียว ไม่ save และ `tekla_export_ifc` / `tekla_export_nc` / `tekla_export_drawings` ที่สร้างไฟล์ในโฟลเดอร์ใหม่) เช่น `tekla_find_objects`, `tekla_quantity_summary`, `tekla_clash_check` | รันได้ทันที ไม่เปลี่ยนโมเดล (`tekla_select_objects` เปลี่ยนแค่การเลือกในหน้าจอ, `tekla_clash_check` เปลี่ยน selection ชั่วคราวแล้วคืนให้, `tekla_export_data` / `tekla_run_report` สร้างไฟล์ใหม่ ไม่เขียนทับ) |
+| READ | 29 ตัว (รวม `tekla_open_drawing` ที่เปิด drawing editor อย่างเดียว ไม่ save และ `tekla_export_ifc` / `tekla_export_nc` / `tekla_export_skp` / `tekla_export_drawings` ที่สร้างไฟล์ในโฟลเดอร์ใหม่) เช่น `tekla_find_objects`, `tekla_quantity_summary`, `tekla_clash_check` | รันได้ทันที ไม่เปลี่ยนโมเดล (`tekla_select_objects` เปลี่ยนแค่การเลือกในหน้าจอ, `tekla_clash_check` และ `tekla_export_skp` (เมื่อต้องเพิ่มเหล็ก) เปลี่ยน selection ชั่วคราวแล้วคืนให้, `tekla_export_data` / `tekla_run_report` สร้างไฟล์ใหม่ ไม่เขียนทับ) |
 | WRITE | 40 ตัว: สร้าง (รวม polybeam, rebar set, modifier, set addition, mesh, splice, cut, fitting, edge chamfer และ component) / เอาชิ้นออกจาก assembly / แก้ / ย้าย / คัดลอก / หมุน / มิเรอร์ / assembly / project info / work plane / save / numbering / drawing (สร้าง แก้ title/UDA issue update ใส่ text ปิด สร้าง view ใส่ mark และเส้นบอกขนาด แก้ object จัดวาง view) | ต้อง preview → อนุมัติ → apply |
 | DESTRUCTIVE | `tekla_delete_objects`, `tekla_delete_drawings`, `tekla_delete_drawing_objects`, `tekla_modify_drawing_view` (ย้าย เปลี่ยน scale หรือลบ view; preview การลบแสดง object ใน view และ section/detail mark ใน view อื่นที่อาจหายไปด้วย), `tekla_batch_execute` (ทั้ง batch ใช้ token เดียว; preview แสดงทุกขั้น ขั้นที่อ้างผลขั้นก่อนแสดงเป็น deferred; apply หยุดที่ขั้นแรกที่ล้มหรืออ่านค่ากลับไม่ตรง ขั้นที่ทำแล้วไม่ undo; audit 1 รายการต่อ batch พร้อมผลทุกขั้น) | เหมือน WRITE และ preview ต้องแสดงรายการทุกชิ้นที่จะถูกลบ |
 
@@ -76,3 +76,5 @@ Tekla Open API **ไม่มี undo** ทุกการเปลี่ยน�
 - ไม่ส่งข้อมูลโมเดลออกนอกเครื่อง นอกจากสิ่งที่ Claude อ่านผ่าน tool ในการสนทนา
 - ไม่ save โมเดลเอง (ต้องเรียก `tekla_save_model` และผ่านการอนุมัติ)
 - ไม่เขียนทับไฟล์ export / report ที่มีอยู่แล้ว
+- `output_dir` ใช้ได้เฉพาะ `exportDir` และโฟลเดอร์ที่ผู้ใช้ใส่ใน `allowedExportDirs` ของ `settings.json` (ไม่ได้ตรวจ junction ในโฟลเดอร์ที่อนุญาต)
+- `tekla_export_skp` ไม่บังคับปิด `ExportSketchUp.exe` เพราะ work plane อาจไม่ถูกคืน

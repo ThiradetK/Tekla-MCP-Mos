@@ -17,16 +17,24 @@ namespace TeklaMcp.Tools.Data
             yield return new ExportTool(w, settings);
             yield return new WorkerTool(w, "tekla_run_report", "Run Tekla report",
                 "Run a Tekla report template (e.g. \"Part List\", \"Material List\", \"Part List.xls\") for the whole model or the current selection. " +
-                "The file is written to the model's Reports folder (never overwrites); text output is previewed. An unknown template name returns the list of available templates.",
+                "The file is written to the model's Reports folder or to output_dir (never overwrites); text output is previewed. An unknown template name returns the list of available templates.",
                 S.Object(new JObject
                 {
                     ["template"] = S.String("Report template name without .rpt."),
                     ["file_name"] = S.String("Output file name (no folders). Default: <template>_<timestamp>.xsr"),
+                    ["output_dir"] = S.String(TableExport.OutputDirText + " Default: the model's Reports folder."),
                     ["selected"] = S.Boolean("true = only selected objects. Default false (all)."),
                     ["title1"] = S.String("Report title 1"), ["title2"] = S.String("Report title 2"), ["title3"] = S.String("Report title 3")
                 }, "template"),
-                "run_report", null,
+                "run_report", a => ReportArgs(settings, a),
                 r => (bool)r["exists"] ? "Report written: " + r["path"] + (r["line_count"] != null ? " (" + r["line_count"] + " lines)" : "") : "Tekla did not create the report file (" + r["path"] + ").");
+        }
+
+        internal static JObject ReportArgs(Settings settings, JObject a)
+        {
+            if (string.IsNullOrWhiteSpace((string)a["output_dir"])) return a;
+            try { return ObjectFilter.Merge(a, new JObject { ["output_dir"] = TableExport.ResolveDir(settings, (string)a["output_dir"]) }); }
+            catch (ArgumentException ex) { throw new TeklaException("invalid_file", ex.Message); }
         }
 
         /// <summary>Rows with quantities for the filter (no paging).</summary>
@@ -138,21 +146,22 @@ namespace TeklaMcp.Tools.Data
             "Export a part list, assembly list, material list (grouped by material) or BOQ (grouped by report_profile + material, as in Tekla's Material List) of filtered objects to CSV, XLSX or JSON. " +
             "rebar_schedule: one row per rebar mark, grade, size, shape, bar length and father part mark, with Tekla's bending dimensions (dim_a_mm, ...), number of bars, lengths, weight and father part (part_mark, part_name, part_count); " +
             "the filter applies to the rebar (types is ignored), and shapes without dimensions (e.g. 99) are left empty with a note. drawing_list: all drawings (no object filter). " +
-            "Files go to the export folder (settings.json exportDir, default Documents\\TeklaMcp\\exports); an existing file is never overwritten. " +
+            "Files go to output_dir or the export folder (settings.json exportDir, default Documents\\TeklaMcp\\exports); an existing file is never overwritten. " +
             "Units: mm, kg, mm2, mm3. Creates a file only; the model is not changed.";
         public ToolLevel Level => ToolLevel.Read;
         public JObject InputSchema => S.Object(ObjectFilter.Merge(ObjectFilter.Properties(), new JObject
         {
             ["kind"] = S.String("What to export.", Kinds),
             ["format"] = S.String("File format.", TableExport.Formats),
-            ["file_name"] = S.String("File name without folders; extension is added if missing.")
+            ["file_name"] = S.String("File name without folders; extension is added if missing."),
+            ["output_dir"] = S.String(TableExport.OutputDirText + " Default: exportDir.")
         }), "kind", "format", "file_name");
 
         public ToolResult Execute(JObject args)
         {
             string kind = (string)args["kind"], format = (string)args["format"];
             string path;
-            try { path = TableExport.ResolvePath(_settings.ExportDir, (string)args["file_name"], format); }
+            try { path = TableExport.ResolvePath(TableExport.ResolveDir(_settings, (string)args["output_dir"]), (string)args["file_name"], format); }
             catch (ArgumentException ex) { return ToolResult.Fail("invalid_file", ex.Message); }
 
             if (kind == "drawing_list")
@@ -189,7 +198,8 @@ namespace TeklaMcp.Tools.Data
                 ["kind"] = kind, ["created"] = DateTimeOffset.Now.ToString("o"), ["query"] = DataTools.QueryEcho(args),
                 ["units"] = new JObject { ["length"] = "mm", ["weight"] = "kg", ["area"] = "mm2", ["volume"] = "mm3" }
             };
-            TableExport.Write(path, format, columns, table, meta);
+            try { TableExport.Write(path, format, columns, table, meta); }
+            catch (ArgumentException ex) { return ToolResult.Fail("invalid_file", ex.Message); }
             return ToolResult.Ok("Exported " + table.Count + " row(s) to " + path, new JObject
             {
                 ["path"] = path, ["kind"] = kind, ["format"] = format, ["row_count"] = table.Count, ["source_object_count"] = sourceCount, ["columns"] = new JArray(columns)

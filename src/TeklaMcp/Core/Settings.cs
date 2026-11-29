@@ -25,6 +25,9 @@ namespace TeklaMcp.Core
         [JsonProperty("exportDir")] public string ExportDir { get; set; } =
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "TeklaMcp", "exports");
 
+        /// <summary>More folders (absolute paths) that the output_dir argument of the export tools may use, with their subfolders. exportDir is always allowed.</summary>
+        [JsonProperty("allowedExportDirs")] public string[] AllowedExportDirs { get; set; } = new string[0];
+
         public static string DefaultPath => Path.Combine(Paths.AppData, "settings.json");
 
         public static Settings Load(string path = null)

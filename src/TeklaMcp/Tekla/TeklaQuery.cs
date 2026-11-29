@@ -316,7 +316,7 @@ namespace TeklaMcp.Tekla
             return rows;
         }
 
-        /// <summary>args: template, file_name, selected, title1..3. Writes into the model's Reports folder; never overwrites.</summary>
+        /// <summary>args: template, file_name, output_dir (checked by the server), selected, title1..3. Default folder: the model's Reports folder; never overwrites.</summary>
         public JObject RunReport(JObject a)
         {
             var m = _session.RequireModel();
@@ -326,7 +326,8 @@ namespace TeklaMcp.Tekla
             if (!available.Contains(template, StringComparer.OrdinalIgnoreCase))
                 throw new TeklaException("unknown_template", "Report template not found: '" + template + "'. Available: " + string.Join(", ", available));
 
-            string reportsDir = Path.Combine(m.GetInfo().ModelPath, "Reports");
+            string outputDir = (string)a["output_dir"];
+            string reportsDir = string.IsNullOrWhiteSpace(outputDir) ? Path.Combine(m.GetInfo().ModelPath, "Reports") : outputDir;
             string defaultExt = template.EndsWith(".xls", StringComparison.OrdinalIgnoreCase) ? "" : ".xsr";
             string name = (string)a["file_name"];
             if (string.IsNullOrWhiteSpace(name)) name = template + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + defaultExt;
@@ -335,6 +336,7 @@ namespace TeklaMcp.Tekla
             string path = Path.Combine(reportsDir, name);
             if (File.Exists(path)) throw new TeklaException("file_exists", "File already exists (not overwritten): " + path);
 
+            if (!string.IsNullOrWhiteSpace(outputDir)) Directory.CreateDirectory(reportsDir);
             bool selected = (bool?)a["selected"] ?? false;
             string t1 = (string)a["title1"] ?? "", t2 = (string)a["title2"] ?? "", t3 = (string)a["title3"] ?? "";
             bool ok = selected
