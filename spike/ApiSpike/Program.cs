@@ -25,6 +25,18 @@ internal static class Program
         AppDomain.CurrentDomain.AssemblyResolve += Resolve;
         if (args.Length >= 2 && args[0] == "options") return Options(args);
         if (args.Length >= 2 && args[0] == "profile") return ProfileProbe(args);
+        if (args.Length == 1 && args[0] == "probe21")
+        {
+            var realOut = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+            Console.SetOut(Console.Error);
+            try { return RunProbe21(realOut); } catch (Exception ex) { realOut.WriteLine("Error: " + ex); return 1; }
+        }
+        if (args.Length >= 1 && args[0] == "probe20")
+        {
+            var realOut = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+            Console.SetOut(Console.Error);
+            try { return RunProbe20(realOut); } catch (Exception ex) { realOut.WriteLine("Error: " + ex); return 1; }
+        }
         if (args.Length == 1 && args[0] == "probe19")
         {
             var realOut = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
@@ -156,6 +168,12 @@ internal static class Program
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static int RunProbe19(TextWriter o) => Probe19.Run(o);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static int RunProbe21(TextWriter o) => Probe21.Run(o);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static int RunProbe20(TextWriter o) => Array.IndexOf(Environment.GetCommandLineArgs(), "followup") >= 0 ? Probe20.Followup(o) : Array.IndexOf(Environment.GetCommandLineArgs(), "hashes") >= 0 ? Probe20.Hashes(o) : Array.IndexOf(Environment.GetCommandLineArgs(), "closed") >= 0 ? Probe20.ClosedCalls(o) : Probe20.Run(o);
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static int RunProbe15(TextWriter o, string mode) => mode == "followup" ? Probe15.Followup(o) : mode == "offsets" ? Probe15.Offsets(o) : mode == "readback" ? Probe15.Readback(o) : mode == "modify" ? Probe15.ModifySafe(o) : Probe15.Run(o);

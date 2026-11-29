@@ -14,6 +14,14 @@ namespace TeklaMcp.Tools.Drawing
         private static readonly string[] Kinds = { "ga", "assembly", "single_part", "cast_unit", "multi" };
 
         private static JObject Ids(string d) => S.Array(S.String("drawing_id"), d + " (1-" + TeklaDrawing.MaxDrawings + ", from tekla_list_drawings).");
+        private static JObject P2(string d) => S.Array(S.Number("mm"), d + " [x, y] in mm.");
+        private static JObject Uda() => S.Array(S.Object(new JObject
+        {
+            ["name"] = S.String("Drawing user-defined attribute name."), ["value"] = S.String("Value as text."),
+            ["type"] = S.String("Value type. Default string.", new[] { "string", "double", "integer" })
+        }, "name", "value"), "Drawing user-defined attributes to set.");
+        private const string OpenNote = " Tekla needs the drawing open for this: the tool opens it without showing it and closes it with save (refused while another drawing is open).";
+        private const string ObjNote = " object_id / view_key come from tekla_get_drawing_objects (they are built from positions and change when an object or view moves).";
 
         public static IEnumerable<ITool> Create(TeklaWorker w)
         {
@@ -51,6 +59,29 @@ namespace TeklaMcp.Tools.Drawing
                 "drawing_open", null,
                 r => "Opened drawing " + r["drawing_id"] + ".");
 
+            yield return new WorkerTool(w, "tekla_get_drawing_objects", "Get drawing objects",
+                "Views of a drawing (view_key, type, scale, origin) and their objects: parts (with model GUID and part position), rebar, marks (text when Tekla returns it, related model ids), " +
+                "dimension lines, texts, section/detail/level/weld marks, bolts. Works with the drawing closed. Filter by view_key and types; paged." + IdNote,
+                S.Object(ObjectFilter.Merge(Paging(500, 100), new JObject
+                {
+                    ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."),
+                    ["view_key"] = S.String("Only this view (from an earlier call)."),
+                    ["types"] = S.Array(S.String("Object type", new[] { "part", "rebar", "mark", "mark_set", "dimension", "text", "section_mark", "detail_mark", "level_mark", "weld_mark", "bolt" }), "Object types to include. Default all.")
+                }), "drawing_id"),
+                "drawing_objects", null,
+                r => ((JArray)r["views"]).Count + " view(s), " + r["total"] + " object(s); returned " + ((JArray)r["items"]).Count + ".");
+
+            yield return new WorkerTool(w, "tekla_check_drawing_marks", "Check drawing marks",
+                "Per view: parts and rebar shown without a mark, objects with several marks, marks showing \"(?)\" (unknown number), and the number of model objects in the drawing. " +
+                "require selects the object types that must have a mark (default part and rebar). Mark text is only checked when Tekla returns it." + IdNote,
+                S.Object(new JObject
+                {
+                    ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."),
+                    ["require"] = S.Array(S.String("Object type", new[] { "part", "rebar", "bolt" }), "Object types that must have a mark. Default [part, rebar].")
+                }, "drawing_id"),
+                "drawing_marks_check", null,
+                r => "Without mark: " + r["counts"]["without_mark"] + ", several marks: " + r["counts"]["several_marks"] + ", \"(?)\": " + r["counts"]["marks_with_unknown_number"] + ".");
+
             // ---------- WRITE ----------
             yield return new WorkerWriteTool(w, "tekla_run_numbering", "Run numbering",
                 "Run Tekla numbering with the model's numbering settings. scope=modified (default) numbers new and changed objects; scope=full renumbers everything " +
@@ -60,15 +91,17 @@ namespace TeklaMcp.Tools.Drawing
                 new string[0], "numbering");
 
             yield return new WorkerWriteTool(w, "tekla_create_drawing", "Create drawing",
-                "Create a drawing with a drawing attributes file (default \"standard\"). kind=ga needs name; assembly, single_part and cast_unit need part_guid " +
-                "(the part's assembly / the part / its cast unit) and up-to-date numbering. Optionally open it in the editor.", ToolLevel.Write,
+                "Create drawings with a drawing attributes file (default \"standard\"). kind=ga needs name; assembly, single_part and cast_unit need part_guid or part_guids " +
+                "(one drawing per part: the part's assembly / the part / its cast unit) and up-to-date numbering. Optional drawing UDAs. Optionally open a single new drawing in the editor.", ToolLevel.Write,
                 new JObject
                 {
                     ["kind"] = S.String("Drawing type.", new[] { "ga", "assembly", "single_part", "cast_unit" }),
                     ["part_guid"] = S.String("Part GUID (assembly, single_part, cast_unit)."),
+                    ["part_guids"] = S.Array(S.String("GUID"), "Several parts: one drawing each (1-" + TeklaDrawing.MaxDrawings + ")."),
                     ["name"] = S.String("GA drawing name (ga)."),
                     ["attributes"] = S.String("Drawing attributes file name without extension. Default \"standard\"."),
-                    ["open"] = S.Boolean("Open the new drawing in the editor after creating it. Default false.")
+                    ["uda"] = Uda(),
+                    ["open"] = S.Boolean("Open the new drawing in the editor after creating it (single drawing only). Default false.")
                 },
                 new[] { "kind" }, "drawing_create");
 
@@ -82,16 +115,94 @@ namespace TeklaMcp.Tools.Drawing
                 new[] { "drawing_ids" }, "drawing_issue");
 
             yield return new WorkerWriteTool(w, "tekla_modify_drawings", "Modify drawing properties",
-                "Change drawing name and titles. The preview shows from -> to for every drawing.", ToolLevel.Write,
+                "Change drawing name, titles and user-defined attributes. The preview shows from -> to for every drawing.", ToolLevel.Write,
                 new JObject
                 {
                     ["drawing_ids"] = Ids("Drawings to change"),
                     ["set"] = S.Object(new JObject
                     {
-                        ["name"] = S.String("Drawing name."), ["title1"] = S.String("Title 1."), ["title2"] = S.String("Title 2."), ["title3"] = S.String("Title 3.")
+                        ["name"] = S.String("Drawing name."), ["title1"] = S.String("Title 1."), ["title2"] = S.String("Title 2."), ["title3"] = S.String("Title 3."), ["uda"] = Uda()
                     })
                 },
                 new[] { "drawing_ids", "set" }, "drawing_modify");
+
+            yield return new WorkerWriteTool(w, "tekla_create_drawing_view", "Create drawing view",
+                "Add a view to a drawing: front, top, back, bottom, 3d (of the drawing's objects), section (cut line start_mm -> end_mm in from_view coordinates, depth up/down) " +
+                "or detail (center, boundary point and label point in from_view coordinates). Section and detail need a non-3D from_view. Optional scale and view attributes file." + OpenNote + ObjNote, ToolLevel.Write,
+                new JObject
+                {
+                    ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."),
+                    ["kind"] = S.String("View kind.", new[] { "front", "top", "back", "bottom", "3d", "section", "detail" }),
+                    ["insertion_point_mm"] = P2("View origin on the sheet (not the frame corner or centre),"),
+                    ["scale"] = S.Number("Scale denominator (e.g. 20 for 1:20). Default from the view attributes."),
+                    ["view_attributes"] = S.String("View attributes file name. Default: Tekla's default view attributes."),
+                    ["from_view_key"] = S.String("section/detail: view to cut from."),
+                    ["start_mm"] = P2("section: cut line start in from_view coordinates,"), ["end_mm"] = P2("section: cut line end,"),
+                    ["depth_up_mm"] = S.Number("section: view depth on one side, mm."), ["depth_down_mm"] = S.Number("section: view depth on the other side, mm."),
+                    ["center_mm"] = P2("detail: center in from_view coordinates,"), ["boundary_mm"] = P2("detail: a point on the detail boundary,"), ["label_mm"] = P2("detail: label position,")
+                }, new[] { "drawing_id", "kind", "insertion_point_mm" }, "drawing_view_create");
+
+            yield return new WorkerWriteTool(w, "tekla_modify_drawing_view", "Modify or delete drawing views",
+                "Move views (origin_mm for one view, move_mm for several), change their scale, or delete them (delete=true; the view's objects go with it, and so can its section/detail mark in another view: the preview lists the candidates). Without origin_mm/move_mm the view origin stays." + OpenNote + ObjNote, ToolLevel.Destructive,
+                new JObject
+                {
+                    ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."),
+                    ["view_keys"] = S.Array(S.String("view_key"), "Views to change (1-50)."),
+                    ["set"] = S.Object(new JObject { ["origin_mm"] = P2("New view origin on the sheet,"), ["move_mm"] = P2("Move by"), ["scale"] = S.Number("New scale denominator.") }),
+                    ["delete"] = S.Boolean("true = delete the views.")
+                }, new[] { "drawing_id", "view_keys" }, "drawing_view_modify");
+
+            yield return new WorkerWriteTool(w, "tekla_add_drawing_dimensions", "Add drawing dimensions",
+                "Add a straight dimension line through points_mm (view coordinates) in a view; direction gives the side the line is drawn on, distance_mm its offset. " +
+                "Optional dimension attributes file." + OpenNote + ObjNote, ToolLevel.Write,
+                new JObject
+                {
+                    ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."), ["view_key"] = S.String("View to dimension."),
+                    ["points_mm"] = S.Array(S.Array(S.Number("mm"), "[x, y]"), "Points to dimension (2-50), view coordinates."),
+                    ["direction"] = P2("Up direction of the dimension line, e.g. [0, -1] below:"),
+                    ["distance_mm"] = S.Number("Distance of the dimension line from the points, mm."),
+                    ["attributes"] = S.String("Dimension attributes file name. Default: Tekla's default.")
+                }, new[] { "drawing_id", "view_key", "points_mm", "direction", "distance_mm" }, "drawing_dimensions_add");
+
+            yield return new WorkerWriteTool(w, "tekla_add_drawing_marks", "Add drawing marks",
+                "Add one mark in a view, with its insertion and leader points (view coordinates). Select exactly one object without a mark in that view: one part (part_guids), " +
+                "or unmarked_parts / unmarked_rebar when only one object matches. Rebar objects cannot be told apart in the API, so several unmarked rebar objects are refused. " +
+                "Optional mark attributes file." + OpenNote + ObjNote, ToolLevel.Write,
+                new JObject
+                {
+                    ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."), ["view_key"] = S.String("View to mark in."),
+                    ["insertion_point_mm"] = P2("Mark position in view coordinates,"), ["leader_point_mm"] = P2("Leader line start point (on the object) in view coordinates; if Tekla uses another point, it is reported,"),
+                    ["part_guids"] = S.Array(S.String("GUID"), "The part to mark (must be shown in the view)."),
+                    ["unmarked_parts"] = S.Boolean("Mark the only part in the view without a mark."),
+                    ["unmarked_rebar"] = S.Boolean("Mark the only rebar object in the view without a mark."),
+                    ["attributes"] = S.String("Mark attributes file name. Default: Tekla's default for the object.")
+                }, new[] { "drawing_id", "view_key", "insertion_point_mm", "leader_point_mm" }, "drawing_marks_add");
+
+            yield return new WorkerWriteTool(w, "tekla_modify_drawing_objects", "Modify drawing objects",
+                "Move marks and texts (move_mm), change dimension line distance (distance_mm) or text (text). Ambiguous ids and marks with position_known = false are refused." + OpenNote + ObjNote, ToolLevel.Write,
+                new JObject
+                {
+                    ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."),
+                    ["object_ids"] = S.Array(S.String("object_id"), "Marks, dimension lines or texts (1-" + TeklaDrawing.MaxDrawingObjects + ")."),
+                    ["set"] = S.Object(new JObject { ["move_mm"] = P2("Move marks/texts by"), ["distance_mm"] = S.Number("New dimension line distance, mm."), ["text"] = S.String("New text.") })
+                }, new[] { "drawing_id", "object_ids", "set" }, "drawing_objects_modify");
+
+            yield return new WorkerWriteTool(w, "tekla_delete_drawing_objects", "Delete drawing objects",
+                "Delete marks, dimension lines or texts from a drawing. The preview lists every object. Ambiguous ids and marks with position_known = false are refused." + OpenNote + ObjNote, ToolLevel.Destructive,
+                new JObject
+                {
+                    ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."),
+                    ["object_ids"] = S.Array(S.String("object_id"), "Marks, dimension lines or texts (1-" + TeklaDrawing.MaxDrawingObjects + ").")
+                }, new[] { "drawing_id", "object_ids" }, "drawing_objects_delete");
+
+            yield return new WorkerWriteTool(w, "tekla_arrange_drawing", "Arrange drawing",
+                "Place the views automatically (place_views, default true) and/or load a layout attributes file (layout_attributes, e.g. a .lay prepared in Tekla). Tekla may also change view scales (reported as a mismatch). Views with fixed_placing are not moved; views that end up off the sheet are reported as a mismatch." + OpenNote + IdNote, ToolLevel.Write,
+                new JObject
+                {
+                    ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."),
+                    ["place_views"] = S.Boolean("Place the views automatically. Default true."),
+                    ["layout_attributes"] = S.String("Layout attributes file name to load.")
+                }, new[] { "drawing_id" }, "drawing_arrange");
 
             yield return new WorkerWriteTool(w, "tekla_add_drawing_text", "Add text to drawing",
                 "Add a text annotation to the sheet of the drawing that is open in the editor, at point_mm [x, y] in sheet coordinates (mm from the sheet's lower-left corner). " +

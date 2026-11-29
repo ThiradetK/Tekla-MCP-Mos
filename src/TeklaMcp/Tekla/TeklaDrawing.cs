@@ -17,7 +17,7 @@ namespace TeklaMcp.Tekla
     /// drawing_id = "type|mark|creation time (yyyyMMddHHmmss)" and resolved by enumerating the drawing list.
     /// Write actions follow TeklaWrite: preview validates and describes; apply performs, commits and reads back.
     /// </summary>
-    internal sealed class TeklaDrawing
+    internal sealed partial class TeklaDrawing
     {
         public const int MaxDrawings = 200;
         private readonly TeklaSession _session;
@@ -106,6 +106,13 @@ namespace TeklaMcp.Tekla
                 case "drawing_delete": return DeleteDrawings(p, apply);
                 case "drawing_close": return Close(p, apply);
                 case "drawing_add_text": return AddText(p, apply);
+                case "drawing_view_create": return CreateView(p, apply);
+                case "drawing_view_modify": return ModifyViews(p, apply);
+                case "drawing_dimensions_add": return AddDimensions(p, apply);
+                case "drawing_marks_add": return AddMarks(m, p, apply);
+                case "drawing_objects_modify": return ModifyObjects(p, apply);
+                case "drawing_objects_delete": return DeleteObjects(p, apply);
+                case "drawing_arrange": return Arrange(p, apply);
                 default: throw new TeklaException("unknown_action", "Unknown drawing action: " + action);
             }
         }
@@ -115,7 +122,9 @@ namespace TeklaMcp.Tekla
             string kind = (string)p["kind"];
             string attributes = string.IsNullOrWhiteSpace((string)p["attributes"]) ? "standard" : ((string)p["attributes"]).Trim();
             var planned = new JObject { ["kind"] = kind, ["attributes"] = attributes };
-            TSM.Part part = null; TSM.Assembly asm = null;
+            var udas = Udas(p["uda"] as JArray);
+            if (udas.Count > 0) planned["uda"] = p["uda"].DeepClone();
+            var parts = new List<TSM.Part>();
             if (kind == "ga")
             {
                 string name = (string)p["name"];
@@ -124,36 +133,88 @@ namespace TeklaMcp.Tekla
             }
             else if (kind == "assembly" || kind == "single_part" || kind == "cast_unit")
             {
-                var (found, _) = TeklaQuery.Fetch(m, new JArray((string)p["part_guid"] ?? ""));
-                part = found.FirstOrDefault() as TSM.Part ?? throw Invalid("part_guid must be an existing part.");
-                if (!TSM.Operations.Operation.IsNumberingUpToDate(part))
-                    throw Invalid("Numbering is not up to date for part " + Guid(part) + " (marks show \"(?)\"). Run tekla_run_numbering first.");
-                asm = part.GetAssembly();
-                planned["part"] = TeklaQuery.Brief(part);
+                // one drawing per part (Phase 14: several per call); part_guid kept for single calls
+                var guids = (p["part_guids"] as JArray)?.Values<string>().Distinct().ToList() ?? new List<string>();
+                if (p["part_guid"] != null) guids.Insert(0, (string)p["part_guid"]);
+                if (guids.Count == 0 || guids.Count > MaxDrawings) throw Invalid("part_guid or part_guids (1-" + MaxDrawings + ") is required for " + kind + " drawings.");
+                var (found, missing) = TeklaQuery.Fetch(m, new JArray(guids.Distinct()));
+                if (missing.Count > 0) throw Invalid("Parts not found: " + string.Join(", ", missing.Take(10)));
+                var notParts = found.Where(x => !(x is TSM.Part)).Select(Guid).ToList();
+                if (notParts.Count > 0) throw Invalid("Not parts: " + string.Join(", ", notParts.Take(10)));
+                parts = found.Cast<TSM.Part>().ToList();
+                var unnumbered = parts.Where(x => !TSM.Operations.Operation.IsNumberingUpToDate(x)).Select(Guid).ToList();
+                if (unnumbered.Count > 0) throw Invalid("Numbering is not up to date for " + string.Join(", ", unnumbered.Take(10)) + " (marks show \"(?)\"). Run tekla_run_numbering first.");
+                planned["parts"] = new JArray(parts.Select(TeklaQuery.Brief));
             }
             else throw Invalid("kind must be ga, assembly, single_part or cast_unit.");
 
-            string what = kind + " drawing (" + attributes + ")" + (part != null ? " of " + (kind == "single_part" ? "part " + planned["part"]["part_pos"] : "assembly " + planned["part"]["assembly_pos"]) : " '" + planned["name"] + "'");
-            if (!apply) return Preview("Create " + what + ".", planned);
+            int count = kind == "ga" ? 1 : parts.Count;
+            string what = count + " " + kind + " drawing(s) (" + attributes + ")" + (kind == "ga" ? " '" + planned["name"] + "'" : "");
+            var preview = Preview("Create " + what + ".", planned);
+            if (count > 1 && (bool?)p["open"] == true) ((JArray)preview["warnings"]).Add("open applies to a single drawing only; it is ignored.");
+            if (!apply) return preview;
 
             var dh = Handler();
             var before = new HashSet<string>(All(dh).Select(Id));
-            TSD.Drawing d;
-            switch (kind)
-            {
-                case "ga": d = new TSD.GADrawing((string)planned["name"], attributes); break;
-                case "assembly": d = new TSD.AssemblyDrawing(asm.Identifier, attributes); break;
-                case "single_part": d = new TSD.SinglePartDrawing(part.Identifier, attributes); break;
-                default: d = new TSD.CastUnitDrawing(asm.Identifier, attributes); break;
-            }
-            if (!d.Insert()) throw new TeklaException("insert_failed", "Tekla refused to create the drawing (check the attributes file name '" + attributes + "').");
-            var created = All(dh).Where(x => !before.Contains(Id(x))).ToList();
             var mism = new JArray();
-            if (created.Count != 1) mism.Add("expected 1 new drawing in the drawing list, found " + created.Count);
-            else if (Kind(created[0]) != kind) mism.Add("new drawing type is " + Kind(created[0]));
+            var inserted = new List<TSD.Drawing>();
+            if (kind == "ga") inserted.Add(new TSD.GADrawing((string)planned["name"], attributes));
+            else foreach (var part in parts)
+            {
+                var asm = part.GetAssembly();
+                inserted.Add(kind == "assembly" ? new TSD.AssemblyDrawing(asm.Identifier, attributes)
+                           : kind == "single_part" ? (TSD.Drawing)new TSD.SinglePartDrawing(part.Identifier, attributes)
+                           : new TSD.CastUnitDrawing(asm.Identifier, attributes));
+            }
+            int ok = 0;
+            foreach (var d in inserted)
+            {
+                if (!d.Insert()) { mism.Add("Tekla refused to create a drawing (check the attributes file name '" + attributes + "')"); continue; }
+                ok++;
+                if (udas.Count > 0) { foreach (var u in udas) SetDrawingUda(d, u.name, u.type, u.value); if (!d.Modify()) mism.Add("Drawing.Modify (UDA) returned false"); d.CommitChanges(); }
+            }
+            if (ok == 0) throw new TeklaException("insert_failed", "Tekla refused to create the drawing (check the attributes file name '" + attributes + "').");
+            var created = All(dh).Where(x => !before.Contains(Id(x))).ToList();
+            if (created.Count != ok) mism.Add("expected " + ok + " new drawing(s) in the drawing list, found " + created.Count);
+            foreach (var c in created)
+            {
+                if (Kind(c) != kind) mism.Add(Id(c) + " type is " + Kind(c));
+                foreach (var u in udas) { string got = DrawingUda(c, u.name); if (!string.Equals(got, u.value, StringComparison.Ordinal) && !(double.TryParse(got, NumberStyles.Float, CultureInfo.InvariantCulture, out var g) && double.TryParse(u.value, NumberStyles.Float, CultureInfo.InvariantCulture, out var w) && Math.Abs(g - w) < 1e-6)) mism.Add(Id(c) + " uda " + u.name + " read back '" + got + "'"); }
+            }
             if ((bool?)p["open"] == true && created.Count == 1) dh.SetActiveDrawing(created[0], true);
             var active = Active(dh);
-            return Applied("Created " + what + ".", created.Select(Id), new JArray(created.Select(x => Row(x, active))), mism);
+            return Applied("Created " + created.Count + " " + kind + " drawing(s).", created.Select(Id), new JArray(created.Select(x => { var r = Row(x, active); if (udas.Count > 0) r["uda"] = new JObject(udas.Select(u => new JProperty(u.name, DrawingUda(x, u.name)))); return r; })), mism);
+        }
+
+        private static List<(string name, string type, string value)> Udas(JArray list)
+        {
+            var r = new List<(string, string, string)>();
+            if (list == null) return r;
+            foreach (var u in list.OfType<JObject>())
+            {
+                string name = (string)u["name"], value = (string)u["value"], type = (string)u["type"] ?? "string";
+                if (string.IsNullOrWhiteSpace(name) || value == null) throw Invalid("uda items need name and value.");
+                if (type != "string" && type != "double" && type != "integer") throw Invalid("uda type must be string, double or integer.");
+                if (type == "double" && !double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out _)) throw Invalid("uda " + name + ": '" + value + "' is not a number.");
+                if (type == "integer" && !int.TryParse(value, out _)) throw Invalid("uda " + name + ": '" + value + "' is not an integer.");
+                r.Add((name, type, value));
+            }
+            return r;
+        }
+
+        private static void SetDrawingUda(TSD.Drawing d, string name, string type, string value)
+        {
+            bool ok = type == "double" ? d.SetUserProperty(name, double.Parse(value, CultureInfo.InvariantCulture))
+                    : type == "integer" ? d.SetUserProperty(name, int.Parse(value)) : d.SetUserProperty(name, value);
+            if (!ok) throw new TeklaException("modify_failed", "SetUserProperty failed for drawing UDA '" + name + "'.");
+        }
+
+        private static string DrawingUda(TSD.Drawing d, string name)
+        {
+            string s = null; if (d.GetUserProperty(name, ref s) && !string.IsNullOrEmpty(s)) return s;
+            double x = 0; if (d.GetUserProperty(name, ref x) && x != 0) return x.ToString("R", CultureInfo.InvariantCulture);
+            int i = 0; if (d.GetUserProperty(name, ref i) && i != 0) return i.ToString();
+            return "";
         }
 
         private JObject Update(JObject p, bool apply)
@@ -203,12 +264,15 @@ namespace TeklaMcp.Tekla
             var dh = Handler();
             var (list, active) = Targets(dh, p);
             var set = p["set"] as JObject ?? throw Invalid("set is required.");
-            var bad = set.Properties().Select(x => x.Name).Where(n => !Editable.Contains(n)).ToList();
-            if (bad.Count > 0 || set.Count == 0) throw Invalid("set may contain only " + string.Join(", ", Editable) + (bad.Count > 0 ? " (got " + string.Join(", ", bad) + ")" : "") + ".");
+            var bad = set.Properties().Select(x => x.Name).Where(n => !Editable.Contains(n) && n != "uda").ToList();
+            if (bad.Count > 0 || set.Count == 0) throw Invalid("set may contain only " + string.Join(", ", Editable) + ", uda" + (bad.Count > 0 ? " (got " + string.Join(", ", bad) + ")" : "") + ".");
+            var udas = Udas(set["uda"] as JArray);
+            var fields = set.Properties().Where(x => x.Name != "uda").ToList();
             var changes = new JArray(list.Select(d =>
             {
                 var c = new JObject { ["drawing_id"] = Id(d) };
-                foreach (var f in set.Properties()) c[f.Name] = new JObject { ["from"] = Get(d, f.Name), ["to"] = (string)f.Value };
+                foreach (var f in fields) c[f.Name] = new JObject { ["from"] = Get(d, f.Name), ["to"] = (string)f.Value };
+                foreach (var u in udas) c["uda." + u.name] = new JObject { ["from"] = DrawingUda(d, u.name), ["to"] = u.value };
                 return c;
             }));
             var preview = Preview("Modify " + list.Count + " drawing(s): " + string.Join(", ", set.Properties().Select(x => x.Name)) + ".", new JObject { ["changes"] = changes });
@@ -217,15 +281,26 @@ namespace TeklaMcp.Tekla
             var ids = list.Select(Id).ToList();
             foreach (var d in list)
             {
-                foreach (var f in set.Properties()) Set(d, f.Name, (string)f.Value);
+                foreach (var f in fields) Set(d, f.Name, (string)f.Value);
+                foreach (var u in udas) SetDrawingUda(d, u.name, u.type, u.value);
                 if (!d.Modify()) mism.Add(Id(d) + ": Modify returned false");
                 d.CommitChanges();
             }
             // Name/titles are not part of drawing_id, so read back by id.
             var after = ReadBack(dh, ids, mism);
+            var all = All(dh).ToList();
             foreach (var r in after)
-                foreach (var f in set.Properties())
+            {
+                foreach (var f in fields)
                     if (!string.Equals(((string)r[f.Name] ?? "").Trim(), ((string)f.Value ?? "").Trim(), StringComparison.Ordinal)) mism.Add(r["drawing_id"] + " " + f.Name + " read back '" + r[f.Name] + "'");
+                var dd = all.First(x => Id(x) == (string)r["drawing_id"]);
+                foreach (var u in udas)
+                {
+                    string got = DrawingUda(dd, u.name); r["uda." + u.name] = got;
+                    bool same = got == u.value || (double.TryParse(got, NumberStyles.Float, CultureInfo.InvariantCulture, out var g) && double.TryParse(u.value, NumberStyles.Float, CultureInfo.InvariantCulture, out var w) && Math.Abs(g - w) < 1e-6);
+                    if (!same) mism.Add(r["drawing_id"] + " uda " + u.name + " read back '" + got + "'");
+                }
+            }
             return Applied("Modified " + list.Count + " drawing(s).", ids, new JArray(after), mism);
         }
 

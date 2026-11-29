@@ -79,6 +79,8 @@ namespace TeklaMcp.Tekla
                     case "drawings": result = drawing.List(args); break;
                     case "drawing_get": result = drawing.Get(args); break;
                     case "drawing_open": result = drawing.Open(args); break;
+                    case "drawing_objects": result = drawing.Objects(args); break;
+                    case "drawing_marks_check": result = drawing.CheckMarks(args); break;
                     case "export_ifc": result = export.Ifc(args); break;
                     case "export_nc": result = export.Nc(args); break;
                     case "export_drawings": result = drawingExport.Export(args); break;
