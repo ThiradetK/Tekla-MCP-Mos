@@ -85,7 +85,7 @@ namespace TeklaMcp.Tests
                 string first = TableExport.ResolvePath(dir, "t", f), second = TableExport.ResolvePath(dir, "t", f);
                 TableExport.Write(first, f, new[] { "a" }, new[] { JObject.Parse("{\"a\":1}") }, new JObject());
                 var before = File.ReadAllBytes(first);
-                var ex = Assert.Throws<ArgumentException>(() => TableExport.Write(second, f, new[] { "b" }, new JObject[0], new JObject()));
+                var ex = Assert.Throws<TeklaMcp.Tekla.TeklaException>(() => TableExport.Write(second, f, new[] { "b" }, new JObject[0], new JObject()));
                 Assert.Contains("already exists", ex.Message);
                 Assert.Equal(before, File.ReadAllBytes(first));
             }

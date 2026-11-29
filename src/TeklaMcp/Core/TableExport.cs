@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using TeklaMcp.Tekla;
 
 namespace TeklaMcp.Core
 {
@@ -93,18 +94,24 @@ namespace TeklaMcp.Core
         public static void Write(string path, string format, IList<string> columns, IList<JObject> rows, JObject meta)
         {
             if (!Formats.Contains(format)) throw new ArgumentException("Unknown format: " + format);
+            byte[] content;   // built first: an error here must not leave a file that blocks a retry
+            using (var buffer = new MemoryStream())
+            {
+                switch (format)
+                {
+                    case "csv": WriteCsv(buffer, columns, rows); break;
+                    case "json": WriteJson(buffer, columns, rows, meta); break;
+                    case "xlsx": WriteXlsx(buffer, columns, rows); break;
+                }
+                content = buffer.ToArray();
+            }
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             // CreateNew: the server runs calls in parallel, so two calls can both pass the File.Exists check in ResolvePath.
             FileStream file;
-            try { file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite); }
-            catch (IOException) when (File.Exists(path)) { throw new ArgumentException("File already exists (not overwritten): " + path); }
-            using (file)
-                switch (format)
-                {
-                    case "csv": WriteCsv(file, columns, rows); break;
-                    case "json": WriteJson(file, columns, rows, meta); break;
-                    case "xlsx": WriteXlsx(file, columns, rows); break;
-                }
+            try { file = new FileStream(path, FileMode.CreateNew, FileAccess.Write); }
+            catch (IOException) when (File.Exists(path)) { throw new TeklaException("invalid_file", "File already exists (not overwritten): " + path); }
+            try { using (file) file.Write(content, 0, content.Length); }
+            catch { File.Delete(path); throw; }   // created by this call
         }
 
         private static void WriteCsv(Stream file, IList<string> columns, IList<JObject> rows)

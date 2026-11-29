@@ -62,9 +62,13 @@ namespace TeklaMcp.Tekla
         /// <summary>Most bars in one clash check (see TeklaValidate.Clash). Measured: 1884 bars of beams 13 s, about 1900 of footings 26 s, 10106 of one slab > 60 s.</summary>
         public const int MaxClashBars = 1000;
 
+        public const string NotStarted = "Another Tekla command is still running, so this one was not started and will not run later. Try again when Tekla is free.";
+
         /// <summary>Most bars in one SKP export: about 24 KB and 300 faces per bar (spike S16).</summary>
         public const int MaxSkpBars = 1000;
-        public const string SkpRunning = "A SketchUp export (ExportSketchUp.exe) is already running. It is not stopped and a second one is not started; wait until it ends.";
+        public const string SkpRunning = "A SketchUp export by tekla_export_skp is already running. It is not stopped and a second one is not started; wait until it ends.";
+        public const string SkpOtherProcess = "ExportSketchUp.exe is already running, but not for a tekla_export_skp call that is still active. " +
+            "Either Tekla's SketchUp export window is open, or an export is still working. When no export is working, close that window and try again.";
 
         /// <summary>Overlaps that Tekla's clash check does not report (spikes S15 and S15b, 2026-11-29).</summary>
         public static readonly string[] ClashGaps =

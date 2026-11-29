@@ -36,6 +36,7 @@ namespace TeklaMcp.Tekla
             string version = (string)a["version"] ?? "ifc4", view = (string)a["view"] ?? "reference", basePoint = (string)a["base_point"] ?? "global";
             if (!Versions.ContainsKey(version)) throw Invalid("version must be one of " + string.Join(", ", Versions.Keys) + ".");
             if (!Views.ContainsKey(view) && !(version == "ifc2x3" && view == "steel_fabrication")) throw Invalid("view must be one of " + string.Join(", ", Views.Keys) + " (ifc2x3 also: steel_fabrication).");
+            if (version == "ifc2x3" && view != "reference" && view != "steel_fabrication") throw Invalid("For ifc2x3, view must be reference (Coordination View 2.0) or steel_fabrication.");
             if (basePoint != "global" && basePoint != "work_plane") throw Invalid("base_point must be global or work_plane.");
             // Same rule as the server's folder name: strip only ".ifc" (GetFileNameWithoutExtension turned "tower.v2" into "tower").
             string name = TableExport.TrimExtension((string)a["file_name"], ".ifc");
@@ -54,7 +55,6 @@ namespace TeklaMcp.Tekla
             if (version == "ifc2x3")
             {
                 // Tested 2026-11-26: CreateIFC4Export* with IFCExportVersionEnum.IFC2x3 still writes FILE_SCHEMA(('IFC4')); use the IFC2x3 API.
-                if (view != "reference" && view != "steel_fabrication") throw Invalid("For ifc2x3, view must be reference (Coordination View 2.0) or steel_fabrication.");
                 var f2 = new Op.IFC2x3ExportFlags
                 {
                     ExportAllObjects = !selection, ExportSelectedObjectsAndTheirAssemblies = false,

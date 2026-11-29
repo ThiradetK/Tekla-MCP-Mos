@@ -198,8 +198,7 @@ namespace TeklaMcp.Tools.Data
                 ["kind"] = kind, ["created"] = DateTimeOffset.Now.ToString("o"), ["query"] = DataTools.QueryEcho(args),
                 ["units"] = new JObject { ["length"] = "mm", ["weight"] = "kg", ["area"] = "mm2", ["volume"] = "mm3" }
             };
-            try { TableExport.Write(path, format, columns, table, meta); }
-            catch (ArgumentException ex) { return ToolResult.Fail("invalid_file", ex.Message); }
+            TableExport.Write(path, format, columns, table, meta);
             return ToolResult.Ok("Exported " + table.Count + " row(s) to " + path, new JObject
             {
                 ["path"] = path, ["kind"] = kind, ["format"] = format, ["row_count"] = table.Count, ["source_object_count"] = sourceCount, ["columns"] = new JArray(columns)

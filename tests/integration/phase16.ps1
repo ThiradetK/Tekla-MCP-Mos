@@ -42,6 +42,27 @@ function Test-SameTime($name, $arguments, $count = 4) {
     $refused = @($results | Where-Object { $_.isError -and $_.content[0].text -match 'already exists|already running' }).Count
     Check "parallel $name $($arguments.format): succeeded / refused" "$(@($results | Where-Object { -not $_.isError }).Count) / $refused" "1 / $($count - 1)"
 }
+# A second server (as Claude Desktop and Claude Code use): both get the same SKP call, exactly one may run
+function Test-TwoServers($arguments) {
+    $q = [Diagnostics.Process]::Start($psi); $null = $q.StandardError.ReadToEndAsync()
+    $qin = New-Object IO.StreamWriter($q.StandardInput.BaseStream, (New-Object Text.UTF8Encoding($false))); $qin.NewLine = "`n"; $qin.AutoFlush = $true
+    try {
+        $qin.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"phase16-second","version":"1"}}}')
+        $null = $q.StandardOutput.ReadLine()
+        $qin.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+        $qin.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tekla_status","arguments":{}}}')   # starts its worker
+        $null = $q.StandardOutput.ReadLine()
+        $script:id++
+        $in.WriteLine((@{ jsonrpc = '2.0'; id = $script:id; method = 'tools/call'; params = @{ name = 'tekla_export_skp'; arguments = $arguments } } | ConvertTo-Json -Depth 30 -Compress))
+        $qin.WriteLine((@{ jsonrpc = '2.0'; id = 3; method = 'tools/call'; params = @{ name = 'tekla_export_skp'; arguments = $arguments } } | ConvertTo-Json -Depth 30 -Compress))
+        do { $m1 = $p.StandardOutput.ReadLine() | ConvertFrom-Json } until ($m1.id -eq $script:id)
+        do { $m2 = $q.StandardOutput.ReadLine() | ConvertFrom-Json } until ($m2.id -eq 3)
+        $both = @($m1.result, $m2.result)
+        $both | ForEach-Object { Write-Host ("  two servers: " + ($_.content[0].text -split "`n")[0]) }
+        Check 'two servers: succeeded / already running' "$(@($both | Where-Object { -not $_.isError }).Count) / $(@($both | Where-Object { $_.isError -and $_.content[0].text -match 'already_running' }).Count)" '1 / 1'
+    }
+    finally { $qin.Close(); if (-not $q.WaitForExit(5000)) { $q.Kill() } }
+}
 function Plane { (Tool 'tekla_get_workplane' @{}).is_global }
 
 $root = $null; $testFiles = New-Object Collections.Generic.List[string]; $started = $false
@@ -84,6 +105,11 @@ try {
     $ifc = Tool 'tekla_export_ifc' @{ file_name = 'f1'; selection = $true; output_dir = $root }
     Check 'ifc file' $ifc.ifc_file "$root\ifc_f1\f1.ifc"
 
+    $null = Tool 'tekla_export_ifc' @{ file_name = 'view'; selection = $true; version = 'ifc2x3'; view = 'design_transfer'; output_dir = $root } -ExpectError 'For ifc2x3'
+    Check 'no folder after the refused view' (Test-Path "$root\ifc_view") False
+    $ifc = Tool 'tekla_export_ifc' @{ file_name = 'view'; selection = $true; version = 'ifc2x3'; output_dir = $root }
+    Check 'same name works' $ifc.ifc_file "$root\ifc_view\view.ifc"
+
     '--- SKP'
     $s = Tool 'tekla_export_skp' @{ file_name = 'f1_rebar.skp'; selection = $true; rebar = $true; output_dir = $root }
     Check 'skp file' $s.skp_file "$root\skp_f1_rebar\f1_rebar.skp"
@@ -92,7 +118,34 @@ try {
     $sel = Tool 'tekla_get_selection' @{ limit = 5 }
     Check 'selection restored' "$($sel.total) $($sel.items[0].guid)" "1 $f1"
     Check 'work plane global' (Plane) True
+    Check 'restore problems' @($s.restore_problems).Count 0
     $null = Tool 'tekla_export_skp' @{ file_name = 'f1_rebar'; selection = $true; output_dir = $root } -ExpectError 'already exists'
+
+    Test-TwoServers @{ file_name = 'two'; selection = $true; rebar = $true; output_dir = $root }
+    $sel = Tool 'tekla_get_selection' @{ limit = 5 }
+    Check 'selection after two servers' "$($sel.total) $($sel.items[0].guid)" "1 $f1"
+
+    # stands in for Tekla's open export window: only the process name matters
+    $fake = Join-Path $root 'ExportSketchUp.exe'
+    Copy-Item "$env:SystemRoot\System32\PING.EXE" $fake
+    $w = Start-Process $fake -ArgumentList '-n', '60', '127.0.0.1' -WindowStyle Hidden -PassThru
+    try { $null = Tool 'tekla_export_skp' @{ file_name = 'window'; selection = $true; output_dir = $root } -ExpectError 'export window is open' }
+    finally { Stop-Process -Id $w.Id -Force; $null = $w.WaitForExit(5000) }
+
+    # selected assemblies (cast units): the cast unit of this F1, and the assembly that also contains the pedestal
+    foreach ($x in @(@('cast_unit', '51d99c4b-8545-455e-a7f1-da4009e8cac7', 1), @('with_subassemblies', 'f38fd83c-3cc9-4553-b12b-b2d79f721c09', 2))) {
+        $null = Tool 'tekla_select_objects' @{ guids = @($x[1]) }
+        $sel = Tool 'tekla_get_selection' @{ limit = 5 }
+        Check "$($x[0]): selected type" "$($sel.total) $($sel.items[0].type)" '1 Assembly'
+        $s = Tool 'tekla_export_skp' @{ file_name = $x[0]; selection = $true; rebar = $true; output_dir = $root }
+        Check "$($x[0]): parts expected" $s.verification.parts_expected $x[2]
+        Check "$($x[0]): rebar objects expected (at least 40)" ($s.verification.rebar_objects_expected -ge 40) True
+        "  $($x[0]): $($s.verification.rebar_objects_expected) rebar objects, $($s.bars) bars, $($s.rebar_added_to_selection) sets added"
+        Check "$($x[0]): ok" $s.ok True
+        $sel = Tool 'tekla_get_selection' @{ limit = 5 }
+        Check "$($x[0]): selection restored" "$($sel.total) $($sel.items[0].guid)" "1 $($x[1])"
+    }
+    $null = Tool 'tekla_select_objects' @{ guids = @($f1) }
     $thai = [string][char]0x0E10 + [char]0x0E32 + [char]0x0E19 + ' F1.v2'   # Thai name with a space and a dot
     $t = Tool 'tekla_export_skp' @{ file_name = $thai; selection = $true; output_dir = "$root\$thai" }
     Check 'Thai path' (Test-Path -LiteralPath "$root\$thai\skp_$thai\$thai.skp") True; Check 'ok' $t.ok True; Check 'no rebar expected' $t.verification.rebar_objects_expected 0
@@ -136,10 +189,14 @@ try {
         $null = Tool 'tekla_export_drawings' @{ folder_name = 'none'; drawing_ids = @($pf13); format = 'dwg'; settings = 'NoSuchName'; output_dir = $root } -ExpectError 'P16_MCP_TEST'
         Check 'unknown name is refused quickly' ($script:ms -lt 10000) True; Check 'nothing written' (Test-Path "$root\drawings_none") False
         $e = Tool 'tekla_export_drawings' @{ folder_name = 'test'; drawing_ids = @($pf13, $pf10); format = 'dwg'; settings = 'p16_mcp_test'; output_dir = $root }
+        Check 'checked version in the result' ((@($e.drawings.file_version) | Sort-Object -Unique) -join ',') 'AC1027'
+        "  $($e.settings_check)"
         Check 'two drawings ok' $e.ok True; Check 'settings' $e.settings 'P16_MCP_TEST'
         Check 'files' ((@($e.drawings.file) | Sort-Object) -join ' | ') 'ROOT_PF10 - 1 - standard_S.dwg | ROOT_PF13 - 1 - standard_S.dwg'
         foreach ($f in Get-ChildItem "$root\drawings_test" -Filter *.dwg) { Check "version of $($f.Name)" ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f.FullName), 0, 6)) 'AC1027' }
         $e = Tool 'tekla_export_drawings' @{ folder_name = 'standard'; drawing_ids = @($pf13); format = 'dxf'; settings = 'Standard'; output_dir = $root }   # last: the window remembers Standard
+        Check 'standard version' $e.drawings[0].file_version 'AC1024'
+        Check 'standard: limits are stated' ($e.settings_check -like '*NOT checked: layer rules*') True
         Check 'standard ok' $e.ok True; Check 'file' $e.drawings[0].file 'PF13 - 1 - standard.dxf'
         $after = Tool 'tekla_list_drawings' @{}
         Check 'drawings unchanged' (($after.items | ForEach-Object { "$($_.drawing_id) $($_.modified)" }) -join ';') (($drawings | ForEach-Object { "$($_.drawing_id) $($_.modified)" }) -join ';')

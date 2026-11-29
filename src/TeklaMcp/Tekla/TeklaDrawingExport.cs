@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Xml;
 using System.Xml.Linq;
@@ -42,13 +43,13 @@ namespace TeklaMcp.Tekla
             string folder = (string)a["folder"];
             if (string.IsNullOrWhiteSpace(folder) || Directory.Exists(folder) || File.Exists(folder)) throw Invalid("Output folder must be new: " + folder);
 
-            string settings = (string)a["settings"], prefix = "", suffix = "";
-            if (!string.IsNullOrWhiteSpace(settings))
+            DwgSettings settings = null;
+            if (!string.IsNullOrWhiteSpace((string)a["settings"]))
             {
                 if (format == "pdf") throw Invalid("settings is only for dwg and dxf.");
-                (settings, prefix, suffix) = ReadSettings(SettingsFolders(m.GetInfo().ModelPath), settings);
+                settings = ReadSettings(SettingsFolders(m.GetInfo().ModelPath), (string)a["settings"]);
             }
-            else settings = null;
+            string prefix = settings?.Prefix ?? "", suffix = settings?.Suffix ?? "";
 
             var dh = new TSD.DrawingHandler();
             if (!dh.GetConnectionStatus()) throw new TeklaException("not_connected", "The Tekla drawing API is not available.");
@@ -92,7 +93,7 @@ namespace TeklaMcp.Tekla
                         if (found.ContainsKey(t.plot.TrimEnd()) || tried.Count >= MaxTries) break;
                         tried.Add(row); exports++;
                         var before = new HashSet<string>(Directory.GetFiles(folder), StringComparer.OrdinalIgnoreCase);
-                        var log = RunMacro(SelectByRow(row) + (format == "pdf" ? PdfSteps(folder) : DwgSteps(folder, format.ToUpperInvariant(), settings)));
+                        var log = RunMacro(SelectByRow(row) + (format == "pdf" ? PdfSteps(folder) : DwgSteps(folder, format.ToUpperInvariant(), settings?.Name)));
                         bool macroFailed = log.Any(l => l.Contains(" FAIL "));
                         // A large GA sheet takes > 30 s to print: wait until the file stops growing.
                         var added = WaitForFiles(folder, before, format, TimeSpan.FromSeconds(macroFailed ? 3 : format == "pdf" ? 150 : 60));
@@ -118,7 +119,11 @@ namespace TeklaMcp.Tekla
             {
                 string key = t.plot.TrimEnd();
                 var res = new JObject { ["drawing_id"] = TeklaDrawing.Row(t.d, null)["drawing_id"], ["mark"] = t.d.Mark, ["plot_file_name"] = key };
-                res["ok"] = found.ContainsKey(key);
+                string actual = settings?.Version != null && found.ContainsKey(key) ? CadVersion(found[key]) : null;
+                bool wrongVersion = actual != null && actual != settings.Version;
+                res["ok"] = found.ContainsKey(key) && !wrongVersion;
+                if (actual != null) res["file_version"] = actual;
+                if (wrongVersion) res["error"] = "Tekla did not use the settings '" + settings.Name + "': the file version is " + actual + ", expected " + settings.Version + ". The file is kept; do not use it as is.";
                 res["file"] = found.ContainsKey(key) ? Path.GetFileName(found[key]) : null;
                 if (!found.ContainsKey(key))
                     res["error"] = "Not found in " + MaxTries + " Document manager row(s)" +
@@ -129,11 +134,12 @@ namespace TeklaMcp.Tekla
             var files = Directory.GetFiles(folder);
             var r = new JObject
             {
-                ["folder"] = folder, ["format"] = format, ["settings"] = settings, ["elapsed_ms"] = sw.ElapsedMilliseconds, ["exports_run"] = exports, ["file_count"] = files.Length,
+                ["folder"] = folder, ["format"] = format, ["settings"] = settings?.Name, ["elapsed_ms"] = sw.ElapsedMilliseconds, ["exports_run"] = exports, ["file_count"] = files.Length,
                 ["files"] = new JArray(files.Select(f => new JObject { ["name"] = Path.GetFileName(f), ["size_bytes"] = new FileInfo(f).Length })),
                 ["drawings"] = results, ["ok"] = results.All(x => (bool)x["ok"])
             };
-            if (!(bool)r["ok"]) r["warning"] = "Some drawings were not exported; see drawings[].error.";
+            if (settings != null) r["settings_check"] = SettingsCheck(settings, found.Count > 0 && found.Values.All(f => CadVersion(f) != null));
+            if (!(bool)r["ok"]) r["warning"] = "Some drawings were not exported correctly; see drawings[].error.";
             return r;
         }
 
@@ -173,18 +179,62 @@ namespace TeklaMcp.Tekla
         /// Finds a DWG/DXF settings file (the first folder wins, as in Tekla) and reads its file name prefix and suffix. The name is
         /// checked here because a macro step with a wrong name can block Tekla for 60 s.
         /// </summary>
-        internal static (string name, string prefix, string suffix) ReadSettings(IEnumerable<string> folders, string name)
+        internal static DwgSettings ReadSettings(IEnumerable<string> folders, string name, Func<string, string[]> listFiles = null)
         {
-            const string ext = ".dwgsetting";
+            listFiles = listFiles ?? (d => Directory.GetFiles(d, "*.dwgsetting"));
             name = name.Trim();
-            var files = folders.Where(Directory.Exists).SelectMany(d => Directory.GetFiles(d, "*" + ext)).ToList();
-            string file = files.FirstOrDefault(f => string.Equals(Path.GetFileNameWithoutExtension(f), name, StringComparison.OrdinalIgnoreCase));
+            string file = null;
+            var available = new List<string>();
+            var unreadable = new List<string>();   // only those searched before the match: Tekla could use a file there
+            foreach (var d in folders.Where(Directory.Exists))
+            {
+                string[] files;
+                try { files = listFiles(d); }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { if (file == null) unreadable.Add(d); continue; }
+                available.AddRange(files.Select(Path.GetFileNameWithoutExtension));
+                file = file ?? files.FirstOrDefault(f => string.Equals(Path.GetFileNameWithoutExtension(f), name, StringComparison.OrdinalIgnoreCase));
+            }
+            string skipped = unreadable.Count == 0 ? null : "Folders that could not be read: " + string.Join("; ", unreadable) + ".";
             if (file == null)
-                throw Invalid("DWG/DXF settings '" + name + "' not found. Available: " + string.Join(", ", files.Select(Path.GetFileNameWithoutExtension).Distinct(StringComparer.OrdinalIgnoreCase)) + ".");
+                throw Invalid("DWG/DXF settings '" + name + "' not found. Available: " + string.Join(", ", available.Distinct(StringComparer.OrdinalIgnoreCase)) + "." + (skipped == null ? "" : " " + skipped));
             XElement attributes;
             try { attributes = XDocument.Load(file).Root.Element("FileAttributes"); }
-            catch (XmlException ex) { throw Invalid("DWG/DXF settings file cannot be read: " + file + " (" + ex.Message + ")"); }
-            return (Path.GetFileNameWithoutExtension(file), (string)attributes?.Attribute("FilePrefix") ?? "", (string)attributes?.Attribute("FileSuffix") ?? "");
+            catch (Exception ex) when (ex is XmlException || ex is IOException || ex is UnauthorizedAccessException)
+            { throw Invalid("DWG/DXF settings file cannot be read: " + file + " (" + ex.Message + ")"); }
+            var version = Regex.Match((string)attributes?.Attribute("FileVersion") ?? "", @"vAC(\d\d)$");
+            return new DwgSettings
+            {
+                Name = Path.GetFileNameWithoutExtension(file), Prefix = (string)attributes?.Attribute("FilePrefix") ?? "", Suffix = (string)attributes?.Attribute("FileSuffix") ?? "",
+                Version = version.Success ? "AC10" + version.Groups[1].Value : null,   // seen: vAC24 -> AC1024, vAC27 -> AC1027
+                Warning = skipped == null ? null : skipped + " Tekla may use a file with this name from there."
+            };
+        }
+
+        internal sealed class DwgSettings { public string Name, Prefix, Suffix, Version, Warning; }
+
+        /// <summary>AutoCAD version code of a DWG or DXF file (e.g. "AC1024"); null when it cannot be read.</summary>
+        internal static string CadVersion(string file)
+        {
+            try
+            {
+                var b = new byte[4096];
+                int n;
+                using (var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) n = f.Read(b, 0, b.Length);
+                var m = Regex.Match(Encoding.ASCII.GetString(b, 0, n), @"^(AC10\d\d)|\$ACADVER\s+1\s+(AC10\d\d)");
+                return !m.Success ? null : m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+            }
+            catch (IOException) { return null; }
+        }
+
+        /// <summary>What the files can prove about the settings: Tekla loads them in the background and the macro cannot read them back.</summary>
+        internal static string SettingsCheck(DwgSettings s, bool versionRead)
+        {
+            var seen = new List<string>();
+            if (s.Prefix.Length + s.Suffix.Length > 0) seen.Add("file name prefix/suffix");
+            if (s.Version != null && versionRead) seen.Add("file version");
+            return "Checked in the files: " + (seen.Count == 0 ? "nothing" : string.Join(" and ", seen)) +
+                   ". NOT checked: layer rules and other options" + (s.Prefix.Length + s.Suffix.Length > 0 ? "." : "; without a prefix or suffix, settings with the same file version look the same.") +
+                   (s.Warning == null ? "" : " " + s.Warning);
         }
 
         private static string Esc(string s) => (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");

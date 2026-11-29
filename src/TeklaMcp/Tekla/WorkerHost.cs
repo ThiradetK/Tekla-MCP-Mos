@@ -15,6 +15,8 @@ namespace TeklaMcp.Tekla
     /// (Phase 1 test), so the server replaces this process when the connection is missing or stale.
     ///   request:  {"id":1,"op":"status","args":{}}
     ///   response: {"id":1,"ok":true,"result":{...},"reset":false} | {"id":1,"ok":false,"code":"...","message":"...","reset":true}
+    ///   A request with "start_before" (UTC) first gets {"id":1,"started":true}. After that time it is not run at all, because the
+    ///   server has already reported an error (a late write or export would surprise the user).
     ///   reset=true: this worker cannot reach Tekla; the server should start a fresh worker.
     /// </summary>
     internal static class WorkerHost
@@ -41,11 +43,25 @@ namespace TeklaMcp.Tekla
                 JObject req;
                 try { req = JObject.Parse(line); }
                 catch (JsonException ex) { Log.Error("worker: bad request line", ex); continue; }
+                if (req["start_before"] != null)
+                {
+                    if (IsExpired(req, DateTime.UtcNow))
+                    {
+                        Log.Warn("worker: op " + req["op"] + " was not started (its time limit had passed).");
+                        var late = new JObject { ["id"] = req["id"] };
+                        Fail(late, "tekla_busy", TeklaText.NotStarted, false);
+                        output.Send(late);
+                        continue;
+                    }
+                    output.Send(new JObject { ["id"] = req["id"], ["started"] = true });
+                }
                 output.Send(Handle(session, query, write, validate, rc, drawing, export, drawingExport, skp, req));
             }
             Log.Info("Tekla worker stopped (stdin closed).");
             return 0;
         }
+
+        internal static bool IsExpired(JObject req, DateTime utcNow) => (long?)req["start_before"] < utcNow.Ticks;
 
         private static JObject Handle(TeklaSession session, TeklaQuery query, TeklaWrite write, TeklaValidate validate, TeklaRc rc, TeklaDrawing drawing, TeklaExport export, TeklaDrawingExport drawingExport, TeklaSkp skp, JObject req)
         {

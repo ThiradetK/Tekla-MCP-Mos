@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using Newtonsoft.Json.Linq;
 using TeklaMcp.Core;
 using TeklaMcp.Tekla;
@@ -17,15 +18,16 @@ namespace TeklaMcp.Tools.Export
         private readonly Func<JObject, string> _summary;
         private readonly Func<JObject, TimeSpan?> _timeout;
         private readonly string _extension, _timeoutText;
-        private readonly Func<string> _busy;
+        private readonly string _runningText;
+        private int _active;
 
         public FolderExportTool(TeklaWorker worker, Settings settings, string name, string title, string description, JObject schema,
                                 string op, string nameArg, string prefix, Func<JObject, string> summary, Func<JObject, TimeSpan?> timeout = null,
-                                string extension = ".ifc", Func<string> busy = null, string timeoutText = null)
+                                string extension = ".ifc", string runningText = null, string timeoutText = null)
         {
             _worker = worker; _settings = settings; Name = name; Title = title; Description = description; InputSchema = schema;
             _op = op; _nameArg = nameArg; _prefix = prefix; _summary = summary; _timeout = timeout ?? (a => null);
-            _extension = extension; _busy = busy; _timeoutText = timeoutText;
+            _extension = extension; _runningText = runningText; _timeoutText = timeoutText;
         }
 
         public string Name { get; }
@@ -36,8 +38,15 @@ namespace TeklaMcp.Tools.Export
 
         public ToolResult Execute(JObject args)
         {
-            string busy = _busy?.Invoke();
-            if (busy != null) return ToolResult.Fail("already_running", busy);
+            if (_runningText == null) return Export(args);
+            // One call at a time: _active covers a call that is waiting for its answer, IsBusy one that already returned still_running.
+            if (Interlocked.CompareExchange(ref _active, 1, 0) != 0) return ToolResult.Fail("already_running", _runningText);
+            try { return _worker != null && _worker.IsBusy(_op) ? ToolResult.Fail("already_running", _runningText) : Export(args); }
+            finally { Interlocked.Exchange(ref _active, 0); }
+        }
+
+        private ToolResult Export(JObject args)
+        {
             string name = TableExport.TrimExtension((string)args[_nameArg], _extension);   // the worker uses the same rule for the file name
             string folder;
             // ResolveFolder validates the user's name as given (no folders, no ".."); the prefix is added afterwards.
@@ -67,7 +76,8 @@ namespace TeklaMcp.Tools.Export
             string check = !(bool)v["checked"] ? "WARNING: the file content was NOT checked (" + v["reason"] + ")."
                 : (bool)v["complete"] ? "Found all " + v["parts_expected"] + " part(s) and " + v["rebar_objects_expected"] + " rebar object(s); shapes and other object types were not checked."
                 : "WARNING: " + v["parts_missing"] + " of " + v["parts_expected"] + " part(s) and " + v["rebar_objects_missing"] + " of " + v["rebar_objects_expected"] + " rebar object(s) are missing from the file.";
-            return "SKP exported: " + r["skp_file"] + " (" + r["skp_size_bytes"] + " bytes, " + r["elapsed_ms"] + " ms). " + check;
+            string restore = r["restore_problems"] is JArray p && p.Count > 0 ? " WARNING: " + string.Join(" ", p.Values<string>()) : "";
+            return "SKP exported: " + r["skp_file"] + " (" + r["skp_size_bytes"] + " bytes, " + r["elapsed_ms"] + " ms). " + check + restore;
         }
 
         public static IEnumerable<ITool> Create(TeklaWorker w, Settings settings)
@@ -108,9 +118,9 @@ namespace TeklaMcp.Tools.Export
             yield return new FolderExportTool(w, settings, "tekla_export_skp", "Export SketchUp (SKP)",
                 "Export the model (or the objects selected in Tekla) to a SketchUp .skp file. There is no Open API for this: the server runs Tekla's own ExportSketchUp.exe " +
                 "with an undocumented command line (it asks for SketchUp 2021 format), then reads the file back and reports missing parts and rebar. " +
-                "With selection=true only the selected objects are exported: rebar=true adds the rebar of the selected parts (all bars of each rebar set, also those in other parts) " +
+                "With selection=true only the selected objects are exported (with the parts in selected assemblies, cast units and components): rebar=true adds the rebar of these parts (all bars of each rebar set, also those in other parts) " +
                 "to the Tekla selection during the export and restores the selection afterwards; bolts, welds, surface treatments and pour objects are exported only if they are selected too. " +
-                "More than " + TeklaText.MaxSkpBars + " bars are refused. The exporter is never stopped: after " + SkpTimeoutSeconds + " s the tool returns still_running." + Folder,
+                "More than " + TeklaText.MaxSkpBars + " bars are refused. The exporter is never stopped: after " + SkpTimeoutSeconds + " s the tool returns still_running, or tekla_busy if the export could not start (then it will not run later)." + Folder,
                 S.Object(new JObject
                 {
                     ["file_name"] = S.String("SKP file name without folders, e.g. \"tower_a\" (.skp added). Also used as the folder name \"skp_<name>\"."),
@@ -123,7 +133,7 @@ namespace TeklaMcp.Tools.Export
                     ["pour_objects"] = S.Boolean("Include pour objects. Default false.")
                 }, "file_name"),
                 "export_skp", "file_name", "skp_", SkpSummary,
-                a => TimeSpan.FromSeconds(SkpTimeoutSeconds), ".skp", () => SkpFile.ExporterRunning() ? TeklaText.SkpRunning : null,
+                a => TimeSpan.FromSeconds(SkpTimeoutSeconds), ".skp", TeklaText.SkpRunning,
                 "The SketchUp export did not end within " + SkpTimeoutSeconds + " s and was not stopped; Tekla or ExportSketchUp.exe may still be working. Do not start it again and keep Claude open: " +
                 "the Tekla selection and work plane are restored when it ends. The file will not be checked.");
 
@@ -138,12 +148,12 @@ namespace TeklaMcp.Tools.Export
                     ["output_dir"] = OutputDir(),
                     ["drawing_ids"] = S.Array(S.String("drawing_id"), "Drawings to export (1-" + TeklaDrawingExport.MaxDrawings + ")."),
                     ["format"] = S.String("pdf (default), dwg or dxf.", new[] { "pdf", "dwg", "dxf" }),
-                    ["settings"] = S.String("DWG/DXF settings file name (*.dwgsetting, e.g. \"Standard\"; an unknown name returns the list). Not for pdf. Its file name prefix and suffix are kept. " +
+                    ["settings"] = S.String("DWG/DXF settings file name (*.dwgsetting, e.g. \"Standard\"; an unknown name returns the list). Not for pdf. Its file name prefix and suffix are kept, and the file version is checked; layer rules and other options cannot be checked. " +
                         "Without it Tekla's last used settings apply, and if those have a prefix or suffix the files cannot be identified, so give a name.")
                 }, "folder_name", "drawing_ids"),
                 "export_drawings", "folder_name", "drawings_",
                 r => "Exported " + ((JArray)r["drawings"]).Count + " drawing(s) to " + ((string)r["format"]).ToUpperInvariant() + ": " + r["file_count"] + " file(s) in " + r["folder"] +
-                     ((bool)r["ok"] ? "." : ". WARNING: " + r["warning"]),
+                     ((bool)r["ok"] ? "." : ". WARNING: " + r["warning"]) + (r["settings_check"] != null ? " " + r["settings_check"] : ""),
                 a => TimeSpan.FromSeconds(Math.Min(1800, 300 * Math.Max(1, (a["drawing_ids"] as JArray)?.Count ?? 1))));
         }
     }

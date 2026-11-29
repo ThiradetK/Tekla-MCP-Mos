@@ -127,6 +127,7 @@ Settings → Apps → Installed apps → **Tekla MCP Server** → Uninstall
 | Claude ไม่เห็น tool `tekla_*` | Quit Claude Desktop จาก tray แล้วเปิดใหม่; รัน `--doctor` ดูว่ามี entry ใน config |
 | `not_connected` | เปิด Tekla Structures 2026 และเปิดโมเดล; โปรแกรมเชื่อมต่อใหม่ให้เองในคำสั่งถัดไป |
 | `tekla_timeout` | Tekla ไม่ว่าง (มีหน้าต่าง dialog ค้าง หรือโมเดลใหญ่) ปิด dialog แล้วลองใหม่ หรือเพิ่ม `teklaTimeoutSeconds` |
+| `tekla_busy` | มีคำสั่งอื่นใช้ Tekla อยู่จนหมดเวลา คำสั่งนี้**ยังไม่ได้เริ่มและจะไม่รันทีหลัง** รอให้ Tekla ว่างแล้วสั่งใหม่ |
 | `read_only` | ตั้ง `readOnly` ไว้ รัน `--readonly off` แล้ว restart Claude |
 | `confirm_token_*` | token หมดอายุ ใช้ไปแล้ว หรือ argument เปลี่ยน ให้ Claude ทำ preview ใหม่ |
 | Claude Desktop แบบ Microsoft Store | config จริงอยู่ที่ `%LOCALAPPDATA%\Claude-Data\claude_*\claude_desktop_config.json` (โปรแกรมหาให้เอง) |
@@ -147,10 +148,13 @@ Settings → Apps → Installed apps → **Tekla MCP Server** → Uninstall
   - `selection=true` ส่งออกเฉพาะที่เลือก ถ้าเปิด `rebar` โปรแกรมจะเพิ่มเหล็กของชิ้นงานเข้าไปในการเลือกชั่วคราวแล้วคืนให้ ส่วน bolt, weld, surface treatment และ pour ต้องเลือกเอง
   - รับเหล็กไม่เกิน 1,000 เส้น (วัดได้ 990 เส้นใช้ราว 32 วินาที ไฟล์ 19 MB; เวลาและขนาดขึ้นกับรูปร่างเหล็ก)
   - หลังส่งออกจะอ่านไฟล์กลับมาตรวจว่ามีชิ้นงานและรายการเหล็กครบ แต่ไม่ได้ตรวจรูปทรง ตำแหน่ง และวัตถุชนิดอื่น
+  - ถ้าเลือก assembly, cast unit หรือ component จะรวมชิ้นงานข้างในด้วย และเมื่อเปิด `rebar` จะรวมเหล็กของชิ้นงานเหล่านั้น
+  - ส่งออกได้ครั้งละ 1 คำสั่ง แม้เปิด Claude หลายโปรแกรม ถ้าหน้าต่าง SketchUp export ของ Tekla เปิดค้าง ต้องปิดก่อน
   - ถ้านานเกิน 300 วินาทีจะแจ้ง `still_running` โดยไม่ปิดโปรแกรมส่งออก อย่าสั่งซ้ำและอย่าปิด Claude เพราะการเลือกใน Tekla จะถูกคืนเมื่อส่งออกเสร็จ
 - Export drawing เป็น PDF / DWG / DXF (`tekla_export_drawings`, ครั้งละ 1–5 แผ่น): Open API ทำไม่ได้ จึงสั่งผ่าน Document manager ของ Tekla ด้วย macro ชั่วคราว
   - ระหว่าง export หน้าต่าง Document manager / Print / Export ของ Tekla จะเปิดขึ้นชั่วครู่แล้วปิดเอง และจะจำโฟลเดอร์/ตัวเลือกล่าสุดไว้
   - ห้ามเปิด drawing ค้างใน editor; โปรแกรมสลับ Document manager ไปหมวด "All drawings" และตรวจชื่อไฟล์กับ plot file name ของ drawing ทุกครั้ง ถ้าแถวที่เลือกเป็นแผ่นอื่น (เช่น list ถูก sort ไว้) จะลบไฟล์นั้นแล้วลองแถวถัดไป (สูงสุด 10 แถวต่อแผ่น)
+  - โปรแกรมตรวจเวอร์ชันไฟล์เทียบกับ `settings` ถ้าไม่ตรงจะแจ้งว่าไม่สำเร็จแต่เก็บไฟล์ไว้ ส่วน layer และตัวเลือกอื่นตรวจไม่ได้ (ดู `settings_check`)
   - `settings` เลือกไฟล์ตั้งค่า DWG/DXF (`*.dwgsetting`) ได้ และรองรับ prefix/suffix ของไฟล์นั้น ควรระบุทุกครั้ง เพราะถ้าไม่ระบุ Tekla จะใช้ค่าล่าสุด และถ้าค่านั้นมี prefix/suffix โปรแกรมจะหาไฟล์ไม่เจอและลบทิ้ง
   - license Educational ใส่ลายน้ำใน PDF
 - `tekla_batch_execute`: รวมคำสั่งแก้โมเดลได้ถึง 100 ขั้นใน preview + อนุมัติครั้งเดียว ขั้นหลังอ้าง object ที่ขั้นก่อนสร้างได้ด้วย `{{stepN.guid}}` หรือ `{{stepN.guids[K]}}` (ขั้นที่อ้างจะถูกตรวจแค่ argument ตอน preview และตรวจเต็มตอน apply) ถ้าขั้นใดล้มตอน apply จะหยุดทันที ขั้นที่ทำไปแล้วไม่ถูก undo

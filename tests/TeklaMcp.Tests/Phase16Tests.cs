@@ -109,8 +109,10 @@ namespace TeklaMcp.Tests
                 File.WriteAllText(Path.Combine(b, "Other.dwgsetting"), Xml(""));
                 File.WriteAllText(Path.Combine(b, "Broken.dwgsetting"), "<x");
                 var folders = new[] { Path.Combine(root, "missing"), a, b };
-                Assert.Equal(("Standard", "A_", "_Z"), TeklaDrawingExport.ReadSettings(folders, " standard "));
-                Assert.Equal(("Other", "", ""), TeklaDrawingExport.ReadSettings(folders, "Other"));
+                var first = TeklaDrawingExport.ReadSettings(folders, " standard ");
+                Assert.Equal(("Standard", "A_", "_Z"), (first.Name, first.Prefix, first.Suffix));
+                var other = TeklaDrawingExport.ReadSettings(folders, "Other");
+                Assert.Equal(("Other", "", "", (string)null), (other.Name, other.Prefix, other.Suffix, other.Version));
                 Assert.Contains("Available: Standard, ", Assert.Throws<TeklaException>(() => TeklaDrawingExport.ReadSettings(folders, "None")).Message);
                 Assert.Contains("cannot be read", Assert.Throws<TeklaException>(() => TeklaDrawingExport.ReadSettings(folders, "Broken")).Message);
             }

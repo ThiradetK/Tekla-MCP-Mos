@@ -33,7 +33,7 @@ namespace TeklaMcp.Tekla
         public static string Arguments(string file, bool selected, bool pours, bool rebar, bool bolts, bool surfaceTreatments, bool welds) =>
             "\"" + file + "\" " + string.Join(" ", new[] { selected, false, true, pours, rebar, bolts, surfaceTreatments, welds, true }.Select(x => x ? "1" : "0"));
 
-        /// <summary>Names of the component definitions in use that are not empty. Tekla names them with the object's GUID.</summary>
+        /// <summary>Names of the component definitions in use that have faces of their own. Tekla names them with the object's GUID.</summary>
         public static HashSet<string> ObjectNames(string path, string teklaBin)
         {
             string dll = Path.Combine(teklaBin, SdkFolder, Dll);
@@ -64,10 +64,9 @@ namespace TeklaMcp.Tekla
                 Check(SUComponentInstanceGetDefinition(instance, ref definition), "read component");
                 if (!seen.Add(definition)) continue;
                 Check(SUComponentDefinitionGetEntities(definition, ref inner), "read component entities");
-                UIntPtr faces = UIntPtr.Zero, children = UIntPtr.Zero;
+                UIntPtr faces = UIntPtr.Zero;
                 Check(SUEntitiesGetNumFaces(inner, ref faces), "count faces");
-                Check(SUEntitiesGetNumInstances(inner, ref children), "count components");
-                if (faces != UIntPtr.Zero || children != UIntPtr.Zero) names.Add(Name(definition));
+                if (faces != UIntPtr.Zero) names.Add(Name(definition));   // child components (e.g. rebar) do not prove that a part has its solid
                 Walk(inner, names, seen);
             }
         }
