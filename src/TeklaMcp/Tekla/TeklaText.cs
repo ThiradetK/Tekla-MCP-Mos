@@ -59,6 +59,16 @@ namespace TeklaMcp.Tekla
         /// <summary>Project information fields (same keys as TeklaWrite.ProjectFields).</summary>
         public static readonly string[] ProjectFields = { "name", "project_number", "builder", "object", "address", "designer", "description", "start_date", "end_date", "info1", "info2", "location", "town", "region", "country", "postal_code", "postal_box" };
 
+        /// <summary>Most bars in one clash check (see TeklaValidate.Clash). Measured: 1884 bars of beams 13 s, about 1900 of footings 26 s, 10106 of one slab > 60 s.</summary>
+        public const int MaxClashBars = 1000;
+
+        /// <summary>Overlaps that Tekla's clash check does not report (spikes S15 and S15b, 2026-11-29).</summary>
+        public static readonly string[] ClashGaps =
+        {
+            "Overlapping parts that are both cast-in-place with the same material (seen with pour management on). Use tekla_validate_model (overlaps) for these.",
+            "Rebar that enters a concrete part other than its own."
+        };
+
         public static readonly string[] ObjectTypes = { "part", "beam", "polybeam", "contour_plate", "bolt", "weld", "rebar", "rebar_set", "assembly", "component", "grid", "grid_plane" };
 
         /// <summary>

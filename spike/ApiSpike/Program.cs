@@ -25,6 +25,12 @@ internal static class Program
         AppDomain.CurrentDomain.AssemblyResolve += Resolve;
         if (args.Length >= 2 && args[0] == "options") return Options(args);
         if (args.Length >= 2 && args[0] == "profile") return ProfileProbe(args);
+        if (args.Length == 2 && args[0] == "probe22")
+        {
+            var realOut = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+            Console.SetOut(Console.Error);
+            try { return RunProbe22(realOut, args[1]); } catch (Exception ex) { realOut.WriteLine("Error: " + ex); return 1; }
+        }
         if (args.Length == 1 && args[0] == "probe21")
         {
             var realOut = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
@@ -171,6 +177,9 @@ internal static class Program
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static int RunProbe21(TextWriter o) => Probe21.Run(o);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static int RunProbe22(TextWriter o, string mode) => Probe22.Run(o, mode);
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static int RunProbe20(TextWriter o) => Array.IndexOf(Environment.GetCommandLineArgs(), "followup") >= 0 ? Probe20.Followup(o) : Array.IndexOf(Environment.GetCommandLineArgs(), "hashes") >= 0 ? Probe20.Hashes(o) : Array.IndexOf(Environment.GetCommandLineArgs(), "closed") >= 0 ? Probe20.ClosedCalls(o) : Probe20.Run(o);

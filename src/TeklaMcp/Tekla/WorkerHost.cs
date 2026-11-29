@@ -26,6 +26,7 @@ namespace TeklaMcp.Tekla
             var query = new TeklaQuery(session);
             var write = new TeklaWrite(session, query);
             var validate = new TeklaValidate(session);
+            var rc = new TeklaRc(session);
             var drawing = new TeklaDrawing(session);
             var export = new TeklaExport(session);
             var drawingExport = new TeklaDrawingExport(session);
@@ -39,13 +40,13 @@ namespace TeklaMcp.Tekla
                 JObject req;
                 try { req = JObject.Parse(line); }
                 catch (JsonException ex) { Log.Error("worker: bad request line", ex); continue; }
-                output.Send(Handle(session, query, write, validate, drawing, export, drawingExport, req));
+                output.Send(Handle(session, query, write, validate, rc, drawing, export, drawingExport, req));
             }
             Log.Info("Tekla worker stopped (stdin closed).");
             return 0;
         }
 
-        private static JObject Handle(TeklaSession session, TeklaQuery query, TeklaWrite write, TeklaValidate validate, TeklaDrawing drawing, TeklaExport export, TeklaDrawingExport drawingExport, JObject req)
+        private static JObject Handle(TeklaSession session, TeklaQuery query, TeklaWrite write, TeklaValidate validate, TeklaRc rc, TeklaDrawing drawing, TeklaExport export, TeklaDrawingExport drawingExport, JObject req)
         {
             var resp = new JObject { ["id"] = req["id"] };
             var args = req["args"] as JObject ?? new JObject();
@@ -86,6 +87,7 @@ namespace TeklaMcp.Tekla
                     case "export_drawings": result = drawingExport.Export(args); break;
                     case "validate": result = validate.Validate(args); break;
                     case "clash": result = validate.Clash(args); break;
+                    case "rebar_schedule": result = rc.Schedule(args); break;
                     default:
                         throw new TeklaException("unknown_op", "Unknown worker operation: " + req["op"]);
                 }

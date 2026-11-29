@@ -134,6 +134,7 @@ Settings → Apps → Installed apps → **Tekla MCP Server** → Uninstall
 - แก้ bolt group ด้วย `tekla_modify_objects` ไม่ได้ (เปลี่ยนได้เฉพาะ uda) ให้ลบแล้วสร้างใหม่
 - `tekla_create_assembly` ไม่ย้ายชิ้นที่เป็น secondary ของ assembly อื่นอยู่แล้ว (เช่น เชื่อมแบบ shop weld) Tekla ไม่ยอมย้าย โปรแกรมจะแจ้งตั้งแต่ preview
 - โมเดลใหญ่: คำสั่งแรกที่อ่าน catalog profile ใช้ราว 13 วินาที (ครั้งต่อไปใช้ cache); สรุปเหล็กเสริมหมื่นเส้นใช้ราว 30 วินาที
+- `tekla_clash_check` ได้ 0 clash ไม่ได้แปลว่าไม่มีชิ้นซ้อนกัน Tekla ไม่รายงานคอนกรีตหล่อในที่วัสดุเดียวกันที่ซ้อนกัน (ทดสอบเมื่อเปิด pour management) และไม่รายงานเหล็กที่เข้าไปในคอนกรีตของชิ้นอื่น ใช้ `tekla_validate_model` หาชิ้นงานที่ซ้อนกันแทนได้ ส่วนการตรวจเหล็กรับได้ไม่เกิน 1,000 เส้นต่อครั้ง เพราะถ้ามากกว่านี้ Tekla อาจไม่ตอบสนองหลายนาที
 - `tekla_clash_check` ใช้ selection ใน Tekla ระหว่างตรวจ (คืน selection เดิมให้หลังตรวจ) และหยุดเมื่อเกิน `teklaTimeoutSeconds` - 5 วินาที
 - Drawing ไม่มี GUID ใน Open API จึงอ้างด้วย `drawing_id` = "ชนิด|mark|เวลาสร้าง" จาก `tekla_list_drawings`
 - `tekla_run_numbering` ไม่มี API ตรง จึงเขียน macro ชั่วคราวลงโฟลเดอร์ `XS_MACRO_DIRECTORY\modeling` แล้วลบทิ้งหลังรัน

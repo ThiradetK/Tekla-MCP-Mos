@@ -30,10 +30,11 @@ namespace TeklaMcp.Tekla
 
         // ---------- ops ----------
 
-        /// <summary>args: types[], filter{}, selection, bbox{min,max}, offset, limit (null = all), include_quantities</summary>
+        /// <summary>args: types[], filter{}, selection, bbox{min,max}, offset, limit (null = all), include_quantities, top_level, rc, wait_seconds (rc: time limit for the overlap check)</summary>
         public JObject Query(JObject a)
         {
             var m = _session.RequireModel();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             return InGlobal(m, () =>
             {
                 bool qty = (bool?)a["include_quantities"] ?? false;
@@ -51,7 +52,25 @@ namespace TeklaMcp.Tekla
                     page.Add((row, o));
                 }
                 if (qty) AddQuantitiesBulk(m, page);
-                return new JObject { ["total"] = total, ["offset"] = offset, ["items"] = new JArray(page.Select(p => p.row)) };
+                if ((bool?)a["top_level"] ?? false)
+                {
+                    var parts = page.Where(p => p.obj is TSM.Part).ToList();
+                    var tops = BulkDoubles(m, parts, "TOP_LEVEL_GLOBAL_UNFORMATTED");
+                    for (int i = 0; i < parts.Count; i++)
+                        parts[i].row["top_mm"] = tops[i] ?? throw new TeklaException("tekla_error", "Tekla gives no top level for part " + parts[i].row["guid"] + ".");
+                }
+                var result = new JObject { ["total"] = total, ["offset"] = offset };
+                if ((bool?)a["rc"] ?? false)
+                {
+                    var concrete = TeklaRc.AddQuantities(m, page, out int withoutFormwork);
+                    result["concrete_parts"] = concrete.Count;
+                    result["concrete_parts_without_formwork"] = withoutFormwork;
+                    var overlaps = TeklaRc.Overlaps(concrete, TeklaRc.DefaultMinOverlap, clock, Math.Max(5, (int?)a["wait_seconds"] ?? 55));
+                    overlaps.Remove("pairs");
+                    result["concrete_overlaps"] = overlaps;
+                }
+                result["items"] = new JArray(page.Select(p => p.row));
+                return result;
             });
         }
 
@@ -495,7 +514,7 @@ namespace TeklaMcp.Tekla
         /// </summary>
         private static readonly string[] RebarProps = { "WEIGHT_TOTAL", "WEIGHT", "LENGTH", "LENGTH_MAX", "LENGTH_MIN" };
 
-        private static void AddQuantitiesBulk(TSM.Model m, List<(JObject row, TSM.ModelObject obj)> items)
+        internal static void AddQuantitiesBulk(TSM.Model m, List<(JObject row, TSM.ModelObject obj)> items)
         {
             var rebars = items.Where(p => p.obj is TSM.Reinforcement).ToList();
             var others = items.Where(p => !(p.obj is TSM.Reinforcement)).ToList();
@@ -513,7 +532,7 @@ namespace TeklaMcp.Tekla
         /// One Model.GetReportPropertyDouble call per 2000 objects. That bulk call silently drops objects lacking the
         /// property (Phase 2 probe), so a chunk whose result count differs falls back to per-object calls (null = missing).
         /// </summary>
-        private static double?[] BulkDoubles(TSM.Model m, List<(JObject row, TSM.ModelObject obj)> items, string prop)
+        internal static double?[] BulkDoubles(TSM.Model m, List<(JObject row, TSM.ModelObject obj)> items, string prop)
         {
             var result = new double?[items.Count];
             const int chunk = 2000;
@@ -526,6 +545,21 @@ namespace TeklaMcp.Tekla
                     if (values != null && values.Count == part.Count) result[start + i] = values[i];
                     else { double v = 0; if (part[i].obj.GetReportProperty(prop, ref v)) result[start + i] = v; }
                 }
+            }
+            return result;
+        }
+
+        /// <summary>Like BulkDoubles, for text properties ("" = missing).</summary>
+        internal static string[] BulkStrings(TSM.Model m, List<(JObject row, TSM.ModelObject obj)> items, string prop)
+        {
+            var result = new string[items.Count];
+            const int chunk = 2000;
+            for (int start = 0; start < items.Count; start += chunk)
+            {
+                var part = items.Skip(start).Take(chunk).ToList();
+                var values = m.GetReportPropertyStr(part.Select(p => p.obj.Identifier).ToList(), prop);
+                for (int i = 0; i < part.Count; i++)
+                    result[start + i] = (values != null && values.Count == part.Count ? values[i] : Str(part[i].obj, prop)) ?? "";
             }
             return result;
         }

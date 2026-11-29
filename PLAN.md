@@ -1,6 +1,6 @@
 # Tekla Structures MCP Server — โครงสร้างและแผนงาน (v0.3)
 
-สถานะ: **รอบแรกเสร็จ (Phase 0–3, 7a, 8)**; **รอบสองเสร็จ (Phase 4, 5, 6, 7b)** (2026-11-26); **รอบสาม (Phase 9–16): อนุมัติแผน; Phase 9 เสร็จ (อนุมัติ 2026-11-28); Phase 10 เสร็จ (อนุมัติ 2026-11-28); Phase 11 เสร็จ (อนุมัติ 2026-11-29); Phase 12 เสร็จ (อนุมัติ 2026-11-29); Phase 13 เสร็จ (อนุมัติ 2026-11-29); Phase 14 เสร็จ (อนุมัติ 2026-11-29)** (2026-11-28, §10)
+สถานะ: **รอบแรกเสร็จ (Phase 0–3, 7a, 8)**; **รอบสองเสร็จ (Phase 4, 5, 6, 7b)** (2026-11-26); **รอบสาม (Phase 9–16): อนุมัติแผน; Phase 9 เสร็จ (อนุมัติ 2026-11-28); Phase 10 เสร็จ (อนุมัติ 2026-11-28); Phase 11 เสร็จ (อนุมัติ 2026-11-29); Phase 12 เสร็จ (อนุมัติ 2026-11-29); Phase 13 เสร็จ (อนุมัติ 2026-11-29); Phase 14 เสร็จ (อนุมัติ 2026-11-29); Phase 15 เสร็จ (อนุมัติ 2026-11-29; ทดสอบแบบอ่านอย่างเดียว, ยังไม่ทำ spike numbering settings)** (2026-11-28, §10)
 เป้าหมาย: Tekla Structures 2026 (Open API NuGet 2026.0.3, .NET Framework 4.8)
 Environment: SE_Asia
 Client: Claude Desktop + Claude Code (server ตัวเดียวกัน)
@@ -335,6 +335,30 @@ Flow 2 ขั้น:
 - 🧪 พื้นที่แบบหล่อ: ยังไม่พบ report property ที่ยืนยันแล้ว ต้องหาชื่อ property หรือคำนวณจาก solid
 - ❌ numbering settings ไม่มี API (มีแค่ `IsNumberingUpToDate*` และ `IsNumberingAllowed`)
   - 🧪 ลองผ่าน macro หรือไฟล์ settings
+
+ผลตรวจเพิ่มก่อน spike S15 (2026-11-29, อ่านอย่างเดียว):
+- พื้นที่แบบหล่อ: มี report property แล้ว
+  - ❌ อย่าใช้ `AREA_FORM_TOP/BOTTOM/SIDE` ของ part เพราะค่าไม่ตรงกับแนวบนล่างจริง (SLAB: TOP และ BOTTOM อ่านได้ 17.05 m² ต่อด้าน ซึ่งเป็นพื้นที่ขอบ ค่าจริงคือ 4529.39 m²)
+  - ✅ `CAST_UNIT.AREA_FORM_TOP_GLOBAL/BOTTOM_GLOBAL/SIDE_GLOBAL` ตรงกับค่าที่คำนวณเองในตัวอย่าง 5 ประเภท (TB, SLAB, C1, F2, PEDESTAL ประเภทละ 1 ชิ้น)
+  - ✅ ค่าราย part ตรงกันในตัวอย่างเดียวกัน: บน `AREA_PGZ`, ล่าง `AREA_NGZ`, ข้าง `AREA_PGX + AREA_NGX + AREA_PGY + AREA_NGY` ค่าราย part ไม่นับซ้ำเมื่อ cast unit มีหลายชิ้น
+  - 🧪 ยังไม่ได้ตรวจ: ชิ้นเอียงหรือเฉียง รูเปิด และผิวที่ชิ้นอื่นสัมผัส
+- rebar schedule: อ่านได้จากเหล็ก 2 เส้นที่ลอง (shape 52 และ 11) ได้แก่ `REBAR_POS`, `SHAPE`, `DIM_*`, `NUMBER`, `LENGTH`, `WEIGHT_TOTAL` (เส้น shape 52 อ่าน `GRADE`, `SIZE`, `PART.PART_POS` ได้ด้วย ส่วนเส้น shape 11 อ่าน `PART.GUID`, `PART.NAME`, `DIM_R_ALL` ได้) `DIM_*` ที่ shape นั้นไม่ใช้เป็น null
+- ชั้น: `LBS_FLOOR` และ `STOREY` เป็น null ในคานและพื้นที่ลอง ส่วน `TOP_LEVEL_UNFORMATTED` / `BOTTOM_LEVEL_UNFORMATTED` อ่านได้เป็น mm → ต้องให้ผู้ใช้เลือกวิธีแบ่งชั้น
+- clash: overload 5 ค่าเพิ่มแค่ `betweenReferenceModelsAndComponents` ไม่มีตัวเลือก rebar/bolt
+- numbering settings: ไม่มี API สาธารณะ (`ModelInternal.Operation.GetNumberingSettings` เป็น namespace ภายใน จึงไม่ใช้) แต่มีไฟล์ `.num` (SE_Asia: `General\model_settings\standard.num`) และ macro ที่มากับ Tekla (`CleanUpNumberingBeforeCreatingDrawings.cs`) ใช้หน้าต่าง `m3_dialog`: บันทึกเป็นไฟล์ด้วย `saveas_file` + `attrib_saveas`, โหลดด้วย `get_menu` + `attrib_get`, ใช้ค่าด้วย `m3_apply` และปิดด้วย `m3_ok`
+
+ผล spike S15 ส่วน A+B (2026-11-29, `Probe22`; รายละเอียดใน `CLAUDE.md`):
+- A: ค่าไม้แบบตรงกับผิวของ solid ทั้ง 765 ชิ้น และตรงกับค่า global ของ cast unit ทั้ง 765 หน่วย ค่าที่ได้คือพื้นที่ผิวเต็มของชิ้น ไม่หักผิวที่ชิ้นอื่นสัมผัส
+- A: ยังไม่ได้ตรวจผิวเฉียง ผิวเอียง รูเปิด และ cast unit หลายชิ้น เพราะไม่มีในโมเดล
+- A: เหล็ก shape 99 (9,782 จาก 11,049 เส้น) ไม่มี `DIM_*` ส่วนข้อมูลชั้นเป็นค่าว่างทุกชิ้น
+- B: clash check รวมเหล็กและ bolt ได้เมื่อเลือกวัตถุเหล่านั้น (เหล็ก x เหล็ก และ bolt x แผ่นเหล็ก) แต่ไม่พบเหล็กของ P1 ที่ปลายเข้าไปใน P2 เมื่อทั้งสองชิ้นเป็นคอนกรีตหล่อในที่
+- B: ⚠️ clash check ไม่พบคอนกรีตหล่อในที่ที่ซ้อนกัน (คานทดสอบที่ตัดกัน และ B19 กับ SLAB ในโมเดลจริง)
+- S15b (`Probe22b`, ลบชิ้นทดสอบครบ 31 ชิ้น): clash check ไม่รายงานเฉพาะคู่ที่**หล่อในที่ทั้งคู่และวัสดุเดียวกัน** อีก 6 แบบที่ทดสอบพบทั้งหมด (ทดสอบเมื่อเปิด pour management เท่านั้น)
+- S15b: เหล็กที่เข้าไปในคอนกรีตชิ้นอื่นไม่ถูกรายงาน (ทั้งหล่อในที่และ PRECAST) แต่ถ้าเข้าไปในชิ้นเหล็กจะถูกรายงาน
+- S15b: หาปริมาตรซ้อนจาก solid ได้ (`GetCutPart`) ค่าที่คิดมือได้ตรงกันทุกกรณี ในโมเดลมี 165 คู่ รวม 21.088 m³ ซ้อนกับ SLAB ทั้งหมด ขั้นเทียบคู่และตัด solid ใช้ 0.3 วินาที (อ่านชิ้นงานและ solid อีก 1.4 วินาที)
+- C: ยังไม่ได้รับอนุญาต ยังไม่รัน
+- ผู้ใช้เลือก (2026-11-29): หาชิ้นซ้อนจาก solid ใน validate, แจ้งช่องโหว่ใน clash check, ใช้ปริมาตรของ Tekla และแสดงส่วนซ้อนแยกโดยไม่หัก, ผู้เรียกส่งชื่อชั้นและช่วงระดับ (ใช้ระดับบนของชิ้น), แยกไม้แบบบน/ล่าง/ข้างโดยไม่หักผิวสัมผัส, เว้นระยะดัดของ shape 99 พร้อมหมายเหตุ, ผู้เรียกระบุ cast unit type ที่ถูกต้อง
+- clash ที่รวมเหล็กจำกัดไม่เกิน 1,000 เส้น เพราะการตรวจทั้งโมเดลทำให้ Tekla ไม่ตอบราว 8 นาที
 
 **Phase 16: SKP, output path, DWG settings**
 - ❌ SKP ไม่มี API (`Operation` export ได้แค่ IFC, DGNv8, NC, MIS, web model)

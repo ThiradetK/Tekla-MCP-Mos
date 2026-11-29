@@ -11,10 +11,15 @@ namespace TeklaMcp.Core
     /// </summary>
     internal static class Quantity
     {
-        public static readonly string[] GroupFields = { "type", "report_profile", "profile", "material", "name", "class", "phase", "assembly_pos", "part_pos" };
+        public static readonly string[] GroupFields = { "type", "report_profile", "profile", "material", "name", "class", "phase", "assembly_pos", "part_pos", "cast_unit_type", "floor" };
 
-        public static JObject Summarize(IEnumerable<JObject> rows, IList<string> groupBy)
+        /// <summary>Row fields added by the worker for reinforced concrete (Phase 15).</summary>
+        public static readonly string[] RcFields = { "concrete_volume_mm3", "formwork_top_mm2", "formwork_bottom_mm2", "formwork_side_mm2", "formwork_selected_mm2", "rebar_weight_kg", "rebar_bar_count" };
+
+        /// <param name="extra">More row fields to sum, under the same names (RcFields).</param>
+        public static JObject Summarize(IEnumerable<JObject> rows, IList<string> groupBy, IList<string> extra = null)
         {
+            extra = extra ?? new string[0];
             var groups = new Dictionary<string, JObject>(StringComparer.Ordinal);
             var order = new List<string>();
             var total = NewSums();
@@ -26,18 +31,23 @@ namespace TeklaMcp.Core
                     g = new JObject();
                     foreach (var f in groupBy) g[f] = row[f]?.DeepClone() ?? "";
                     foreach (var p in NewSums().Properties()) g[p.Name] = p.Value;
+                    foreach (var f in extra) g[f] = 0.0;
                     groups[key] = g; order.Add(key);
                 }
-                Add(g, row); Add(total, row);
+                foreach (var s in new[] { g, total })
+                {
+                    Add(s, row);
+                    foreach (var f in extra) s[f] = ((double?)s[f] ?? 0) + ((double?)row[f] ?? 0);
+                }
             }
             var list = order.Select(k => groups[k])
                             .OrderBy(g => string.Join("\u001f", groupBy.Select(f => (string)g[f] ?? "")), StringComparer.OrdinalIgnoreCase)
-                            .Select(Round).ToList();
+                            .Select(g => Round(g, extra)).ToList();
             return new JObject
             {
                 ["group_by"] = new JArray(groupBy),
                 ["groups"] = new JArray(list),
-                ["total"] = Round(total)
+                ["total"] = Round(total, extra)
             };
         }
 
@@ -61,8 +71,9 @@ namespace TeklaMcp.Core
             sums["total_volume_mm3"] = (double)sums["total_volume_mm3"] + ((double?)row["volume_mm3"] ?? 0);
         }
 
-        private static JObject Round(JObject g)
+        private static JObject Round(JObject g, IList<string> extra)
         {
+            foreach (var f in extra) g[f] = f.EndsWith("_count") ? (JToken)(long)Math.Round((double?)g[f] ?? 0) : Math.Round((double?)g[f] ?? 0, f.EndsWith("_kg") ? 3 : 1);
             foreach (var f in new[] { "total_length_mm", "total_area_mm2", "total_volume_mm3" }) g[f] = Math.Round((double)g[f], 1);
             g["total_weight_kg"] = Math.Round((double)g["total_weight_kg"], 3);
             return g;

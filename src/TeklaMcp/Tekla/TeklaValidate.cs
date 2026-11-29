@@ -1,9 +1,11 @@
 ﻿using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using Newtonsoft.Json.Linq;
+using TeklaMcp.Core;
 using TSM = Tekla.Structures.Model;
 
 namespace TeklaMcp.Tekla
@@ -14,22 +16,41 @@ namespace TeklaMcp.Tekla
         private readonly TeklaSession _session;
         public TeklaValidate(TeklaSession session) { _session = session; }
 
-        /// <summary>args: worker filter (default all parts), offset, limit.</summary>
+        /// <summary>
+        /// args: worker filter (default all parts), offset, limit, checks (marks, rebar, overlaps; default all), expected_cast_unit_type,
+        /// length_tolerance_mm, min_overlap_mm3, wait_seconds (time limit for the overlap check). Numbering and assemblies are always checked.
+        /// </summary>
         public JObject Validate(JObject a)
         {
             var m = _session.RequireModel();
+            var clock = Stopwatch.StartNew();
+            var checks = a["checks"]?.Values<string>().ToList() ?? new List<string> { "marks", "rebar", "overlaps" };
+            string expected = (string)a["expected_cast_unit_type"];
+            double tolerance = (double?)a["length_tolerance_mm"] ?? 1;
             return TeklaQuery.InGlobal(m, () =>
             {
                 int offset = (int?)a["offset"] ?? 0, limit = (int?)a["limit"] ?? 50;
                 var parts = TeklaQuery.Filtered(m, a).Where(x => x.obj is TSM.Part).ToList();
                 var counts = new JObject { ["numbering_not_up_to_date"] = 0, ["no_assembly_mark"] = 0, ["no_part_mark"] = 0 };
                 var issues = new List<JObject>();
-                foreach (var (row, o) in parts)
+                var materialTypes = TeklaQuery.BulkStrings(m, parts, "MATERIAL_TYPE");
+                var concreteTypes = new JObject { ["cast_in_place"] = 0, ["precast"] = 0 };
+                if (expected != null) counts["cast_unit_type_differs"] = 0;
+                bool needNumbering = false;
+                for (int i = 0; i < parts.Count; i++)
                 {
+                    var (row, o) = parts[i];
                     var found = new JArray();
                     if (!TSM.Operations.Operation.IsNumberingUpToDate(o)) found.Add("numbering_not_up_to_date");
                     if (Unnumbered((string)row["assembly_pos"])) found.Add("no_assembly_mark");
                     if (Unnumbered((string)row["part_pos"])) found.Add("no_part_mark");
+                    if (found.Count > 0) needNumbering = true;
+                    if (materialTypes[i] == "CONCRETE")
+                    {
+                        string type = (string)row["cast_unit_type"];
+                        concreteTypes[type] = (int)concreteTypes[type] + 1;
+                        if (expected != null && type != expected) found.Add("cast_unit_type_differs");
+                    }
                     if (found.Count == 0) continue;
                     foreach (var f in found) counts[(string)f] = (int)counts[(string)f] + 1;
                     row["issues"] = found;
@@ -51,9 +72,58 @@ namespace TeklaMcp.Tekla
                     ["total_issues"] = issues.Count,
                     ["offset"] = offset,
                     ["items"] = new JArray(issues.Skip(offset).Take(limit)),
-                    ["assemblies_without_main_part"] = new JArray(emptyAsm.Take(50))
+                    ["assemblies_without_main_part"] = new JArray(emptyAsm.Take(50)),
+                    ["concrete_parts_by_cast_unit_type"] = concreteTypes,
+                    ["checks"] = new JArray(checks)
                 };
-                if (!upToDate || issues.Count > 0)
+                if (expected != null) r["expected_cast_unit_type"] = expected;
+
+                if (checks.Contains("marks"))
+                {
+                    var lengths = TeklaQuery.BulkDoubles(m, parts, "LENGTH");
+                    var conflicts = RcChecks.MarkConflicts(parts.Select((x, i) => new RcChecks.MarkedObject
+                    {
+                        Mark = (string)x.row["part_pos"], Guid = (string)x.row["guid"], Length = lengths[i] ?? 0,
+                        Key = x.row["report_profile"] + ", " + x.row["material"]
+                    }), tolerance, Unnumbered);
+                    counts["part_mark_conflicts"] = conflicts.Count;
+                    r["part_mark_conflicts"] = new JArray(conflicts.Take(50));
+                }
+
+                if (checks.Contains("rebar"))
+                {
+                    var bars = TeklaRc.BarsOf(parts).Select(b => (row: b.part, obj: b.bar)).ToList();
+                    string[] Get(string prop) => TeklaQuery.BulkStrings(m, bars, prop);
+                    string[] mark = Get("REBAR_POS"), grade = Get("GRADE"), size = Get("SIZE"), shape = Get("SHAPE");
+                    var lengths = TeklaQuery.BulkDoubles(m, bars, "LENGTH");
+                    var unmarked = Enumerable.Range(0, bars.Count).Where(i => Unnumbered(mark[i])).ToList();
+                    var conflicts = RcChecks.MarkConflicts(bars.Select((x, i) => new RcChecks.MarkedObject
+                    {
+                        Mark = mark[i], Guid = x.obj.Identifier.GUID.ToString(), Length = lengths[i] ?? 0,
+                        Key = grade[i] + ", " + size[i] + ", shape " + shape[i]
+                    }), tolerance, Unnumbered);
+                    r["checked_rebar"] = bars.Count;
+                    counts["rebar_without_mark"] = unmarked.Count;
+                    counts["rebar_mark_conflicts"] = conflicts.Count;
+                    r["rebar_without_mark"] = new JArray(unmarked.Take(50).Select(i => new JObject
+                    {
+                        ["guid"] = bars[i].obj.Identifier.GUID.ToString(), ["mark"] = mark[i], ["size"] = size[i], ["part_guid"] = bars[i].row["guid"]?.DeepClone()
+                    }));
+                    r["rebar_mark_conflicts"] = new JArray(conflicts.Take(50));
+                    if (unmarked.Count > 0) needNumbering = true;
+                }
+
+                if (checks.Contains("overlaps"))
+                {
+                    var overlaps = TeklaRc.Overlaps(parts, (double?)a["min_overlap_mm3"] ?? TeklaRc.DefaultMinOverlap, clock, Math.Max(5, (int?)a["wait_seconds"] ?? 55));
+                    counts["overlapping_pairs"] = (int)overlaps["pair_count"];
+                    counts["same_position_pairs"] = (int)overlaps["same_position_count"];
+                    var pairs = (JArray)overlaps["pairs"];
+                    overlaps["pairs"] = new JArray(pairs.Skip(offset).Take(limit));
+                    r["overlaps"] = overlaps;
+                }
+
+                if (!upToDate || needNumbering)
                     r["advice"] = "Numbering is not up to date: run numbering in Tekla before creating assembly or single-part drawings or reports that use marks.";
                 return r;
             });
@@ -63,12 +133,13 @@ namespace TeklaMcp.Tekla
         internal static bool Unnumbered(string mark) => string.IsNullOrWhiteSpace(mark) || mark.Contains("?");
 
         /// <summary>
-        /// args: guids or worker filter (default all parts), min_distance_mm, wait_seconds, offset, limit.
+        /// args: guids or worker filter (default all parts), include_rebar, include_bolts (those of the checked parts), min_distance_mm, wait_seconds, offset, limit.
         /// Tekla clash-checks the objects selected in the model view, so the selection is replaced for the run and restored afterwards.
         /// </summary>
         public JObject Clash(JObject a)
         {
             var m = _session.RequireModel();
+            var clock = Stopwatch.StartNew();
             return TeklaQuery.InGlobal(m, () =>
             {
                 List<TSM.ModelObject> objs;
@@ -80,6 +151,11 @@ namespace TeklaMcp.Tekla
                 }
                 else objs = TeklaQuery.Filtered(m, a).Select(x => x.obj).ToList();
                 if (objs.Count == 0) throw new TeklaException("invalid_arguments", "No objects to check.");
+                // Phase 15 test 2026-11-29: with too many bars the time limit does not help. Tekla keeps computing with the API blocked
+                // (the slab alone, 10106 bars in a few sets, > 60 s), so the number of bars is limited before Tekla is asked.
+                int bars = AddChildren(objs, (bool?)a["include_rebar"] ?? false, (bool?)a["include_bolts"] ?? false);
+                var checkedTypes = new JObject();
+                foreach (var grp in objs.GroupBy(o => o is TSM.Part ? "part" : o is TSM.RebarSet ? "rebar_set" : o is TSM.Reinforcement ? "rebar" : o is TSM.BoltGroup ? "bolt" : "other")) checkedTypes[grp.Key] = grp.Count();
 
                 double minDistance = (double?)a["min_distance_mm"] ?? 0;
                 int wait = Math.Max(5, (int?)a["wait_seconds"] ?? 55);
@@ -100,7 +176,7 @@ namespace TeklaMcp.Tekla
                     if (!ui.Select(new ArrayList(objs))) throw new TeklaException("tekla_error", "Tekla refused to select the objects for the clash check.");
                     if (!m.GetClashCheckHandler().RunClashCheckWithOptions(false, false, minDistance, true))
                         throw new TeklaException("tekla_error", "Tekla refused to start the clash check.");
-                    finished = done.Wait(TimeSpan.FromSeconds(wait));
+                    finished = done.Wait(TimeSpan.FromSeconds(Math.Max(5, wait - clock.Elapsed.TotalSeconds)));   // collecting the objects took part of the time
                     if (!finished) m.GetClashCheckHandler().StopClashCheck();
                 }
                 finally
@@ -115,6 +191,9 @@ namespace TeklaMcp.Tekla
                 var r = new JObject
                 {
                     ["checked_objects"] = objs.Count,
+                    ["checked_by_type"] = checkedTypes,
+                    ["checked_bars"] = bars,
+                    ["not_reported_by_tekla"] = new JArray(TeklaText.ClashGaps),
                     ["finished"] = finished,
                     ["clash_count"] = list.Count,
                     ["reported_by_tekla"] = reported,
@@ -126,6 +205,33 @@ namespace TeklaMcp.Tekla
                 if (!finished) r["warning"] = "Clash check did not finish within " + wait + " s and was stopped; results are partial. Check fewer objects or raise teklaTimeoutSeconds.";
                 return r;
             });
+        }
+
+        /// <summary>
+        /// Adds the rebar and/or bolts of the parts in the list and returns the number of bars to check. Bars of a rebar set are added
+        /// as their set: both give the same clashes (spike S15), and Tekla then checks all bars of the set, also those in other parts.
+        /// </summary>
+        private static int AddChildren(List<TSM.ModelObject> objs, bool rebar, bool bolts)
+        {
+            var seen = new HashSet<Guid>(objs.Select(o => o.Identifier.GUID));
+            int bars = 0;
+            void Count(TSM.ModelObject o)
+            {
+                var found = o is TSM.RebarSet set ? TeklaQuery.Each(set.GetReinforcements()).OfType<TSM.Reinforcement>() : new[] { o }.OfType<TSM.Reinforcement>();
+                foreach (var r in found)
+                    if ((bars += r.GetNumberOfRebars()) > TeklaText.MaxClashBars)
+                        throw new TeklaException("invalid_arguments", "More than " + TeklaText.MaxClashBars + " bars to check (all bars of each rebar set count). Tekla can stop responding for minutes; nothing was started. " +
+                            "Check fewer parts at a time (filter, bbox or guids). Rebar in a single part above the limit cannot be checked here.");
+            }
+            void Add(TSM.ModelObject o) { if (o != null && seen.Add(o.Identifier.GUID)) { objs.Add(o); Count(o); } }
+
+            foreach (var o in objs) Count(o);   // rebar chosen by guids or types counts too
+            foreach (var p in objs.OfType<TSM.Part>().ToList())
+            {
+                if (rebar) foreach (var b in TeklaQuery.Each(p.GetReinforcements())) Add((b as TSM.SingleRebar)?.GetRebarSet() ?? b);
+                if (bolts) foreach (var b in TeklaQuery.Each(p.GetBolts())) Add(b);
+            }
+            return bars;
         }
 
         private static JObject ClashRow(TSM.Model m, TSM.ClashCheckData c)
