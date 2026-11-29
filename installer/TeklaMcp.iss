@@ -3,7 +3,7 @@
 ; Ships only TeklaMcp and its NuGet dependencies; Tekla/Trimble DLLs come from the local Tekla installation at runtime.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.3.0"
 #endif
 #define BinDir "..\src\TeklaMcp\bin\Release\net48"
 
@@ -34,7 +34,7 @@ Name: "code";     Description: "Register with Claude Code (needs the 'claude' co
 Name: "readonly"; Description: "Read-only mode (block all tools that change the Tekla model)"; Flags: unchecked
 
 [Files]
-Source: "{#BinDir}\*"; Excludes: "*.pdb,Tekla.*.dll,Trimble.*.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\*"; Excludes: "*.pdb,*.locked-*,Tekla.*.dll,Trimble.*.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 [Run]
 Filename: "{app}\TeklaMcp.exe"; Parameters: "--register desktop"; Tasks: desktop;  Flags: runhidden; StatusMsg: "Registering with Claude Desktop..."

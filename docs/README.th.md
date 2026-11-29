@@ -3,7 +3,7 @@
 เชื่อม **Claude Desktop** และ **Claude Code** เข้ากับ **Tekla Structures 2026** ผ่าน Tekla Open API
 ให้ Claude ค้นหา อ่านข้อมูล สรุปปริมาณ ส่งออกตาราง และสร้าง/แก้ไขชิ้นงานในโมเดลได้ โดยทุกคำสั่งที่เปลี่ยนโมเดลต้องให้ผู้ใช้อนุมัติก่อนเสมอ
 
-- 45 tools: อ่านอย่างเดียว 21 ตัว (รวม validate, clash check, รายการ drawing, export IFC/NC/PDF/DWG/DXF), เปลี่ยนโมเดล/drawing 24 ตัว รวม `tekla_batch_execute` (รายละเอียดใน [TOOLS.md](TOOLS.md))
+- 74 tools: อ่านอย่างเดียว 29 ตัว (รวม validate, clash check, รายการ drawing, export IFC/NC/SKP/PDF/DWG/DXF), เปลี่ยนโมเดล/drawing 45 ตัว รวม `tekla_batch_execute` (รายละเอียดใน [TOOLS.md](TOOLS.md))
 - กฎความปลอดภัย: [SAFETY.md](SAFETY.md)
 - หน่วย: ความยาว mm, น้ำหนัก kg, มุม องศา; พิกัดเป็น global เสมอ
 
