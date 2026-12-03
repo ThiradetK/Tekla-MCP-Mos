@@ -22,7 +22,7 @@ namespace TeklaMcp.Tekla
             bool group = kind == "group";
             var father = Part(m, (string)p["father_part_guid"], "father_part_guid");
             var pts = Points(p, "points_mm", 2, 99);
-            var cat = _rebar.Catalog((string)p["grade"], (string)p["size"]);
+            var cat = _rebar.Catalog((string)p["grade"], (string)p["size"], (string)p["usage"]);
             var planned = new JObject
             {
                 ["type"] = group ? "RebarGroup" : "SingleRebar", ["father_part_guid"] = Guid(father),

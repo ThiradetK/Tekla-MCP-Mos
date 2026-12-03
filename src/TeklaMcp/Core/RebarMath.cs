@@ -96,34 +96,114 @@ namespace TeklaMcp.Core
         /// Along a segment only faces roughly parallel to it count (side cover); the two bar ends count against every face (end cover).
         /// With outward normals, points outside a face they project onto (outside the part, e.g. starter bars) are skipped: cover is measured inside the part only.
         /// </summary>
-        public static double? CoverToFaces(IList<double[]> line, double diameter, IList<IList<double[]>> faces, double step = 50, IList<double[]> outward = null, IList<IList<IList<double[]>>> holes = null)
+        public static double? CoverToFaces(IList<double[]> line, double diameter, IList<IList<double[]>> faces, double step = 50, IList<double[]> outward = null, IList<IList<IList<double[]>>> holes = null) =>
+            CoverDetail(line, diameter, faces, step, outward, holes).cover;
+
+        /// <summary>
+        /// CoverToFaces with the place of the smallest cover: the bar point and the face index.
+        /// At a bar end, the faces across the end segment get the tip distance (spike S18: a straight bar's tip is the end cover),
+        /// the other faces the distance minus the bar radius.
+        /// </summary>
+        public static (double? cover, double[] at, int face) CoverDetail(IList<double[]> line, double diameter, IList<IList<double[]>> faces, double step = 50, IList<double[]> outward = null, IList<IList<IList<double[]>>> holes = null)
         {
             var normals = faces.Select(Normal).ToList();
-            double? best = null;
-            void Visit(double[] p, double[] dir)
+            double? best = null; double[] bestAt = null; int bestFace = -1;
+            void Visit(double[] p, double[] dir, bool tip)
             {
-                double? pointBest = null;
+                double? pointBest = null; int pointFace = -1;
                 for (int i = 0; i < faces.Count; i++)
                 {
                     if (normals[i] == null) continue;
                     var d = SignedFaceDistance(p, faces[i], outward?[i], holes?[i]);
                     if (d == null) continue;
                     if (outward != null) { if (d.Value > 0.5) return; d = -d.Value; }   // outside the part: not a cover point
-                    if (dir != null && Math.Abs(normals[i][0] * dir[0] + normals[i][1] * dir[1] + normals[i][2] * dir[2]) > 0.7) continue;
-                    if (pointBest == null || d.Value < pointBest) pointBest = d.Value;
+                    bool across = Math.Abs(normals[i][0] * dir[0] + normals[i][1] * dir[1] + normals[i][2] * dir[2]) > 0.7;
+                    if (across && !tip) continue;
+                    double c = across ? d.Value : d.Value - diameter / 2;
+                    if (pointBest == null || c < pointBest) { pointBest = c; pointFace = i; }
                 }
-                if (pointBest != null && (best == null || pointBest.Value - diameter / 2 < best)) best = pointBest.Value - diameter / 2;
+                if (pointBest != null && (best == null || pointBest.Value < best)) { best = pointBest.Value; bestAt = p; bestFace = pointFace; }
+            }
+            double[] Dir(double[] a, double[] b)
+            {
+                double len = Math.Sqrt(Sq(b[0] - a[0]) + Sq(b[1] - a[1]) + Sq(b[2] - a[2]));
+                return len < 1e-9 ? null : new[] { (b[0] - a[0]) / len, (b[1] - a[1]) / len, (b[2] - a[2]) / len };
             }
             for (int s = 0; s + 1 < line.Count; s++)
             {
-                var a = line[s]; var b = line[s + 1];
-                double len = Math.Sqrt(Sq(b[0] - a[0]) + Sq(b[1] - a[1]) + Sq(b[2] - a[2]));
-                if (len < 1e-9) continue;
-                var dir = new[] { (b[0] - a[0]) / len, (b[1] - a[1]) / len, (b[2] - a[2]) / len };
-                foreach (var q in Sample(new List<double[]> { a, b }, step)) Visit(q, dir);
+                var dir = Dir(line[s], line[s + 1]);
+                if (dir == null) continue;
+                foreach (var q in Sample(new List<double[]> { line[s], line[s + 1] }, step)) Visit(q, dir, false);
             }
-            if (line.Count > 0) { Visit(line[0], null); Visit(line[line.Count - 1], null); }
-            return best;
+            if (line.Count > 1)
+            {
+                var d0 = Dir(line[1], line[0]); var d1 = Dir(line[line.Count - 2], line[line.Count - 1]);
+                if (d0 != null) Visit(line[0], d0, true);
+                if (d1 != null) Visit(line[line.Count - 1], d1, true);
+            }
+            return (best, bestAt, bestFace);
+        }
+
+        /// <summary>
+        /// Tekla's bar count for one target-spacing zone over span mm (spike S18, PLAN 11.2.2): x = span/s spaces, rounded down
+        /// unless the fraction is 0.1 or more. Returns the number of spaces (at least 1).
+        /// </summary>
+        public static int TargetSpaces(double span, double spacing)
+        {
+            double x = span / spacing, f = Math.Floor(x + 1e-9);
+            return Math.Max(1, (int)f + (x - f >= 0.1 - 1e-9 ? 1 : 0));
+        }
+
+        /// <summary>
+        /// Straight width W between the bends of each stirrup leg (B3): for leg face i whose two neighbour faces are parallel,
+        /// W = distance between the neighbour planes − their covers − d. Bends need W ≥ 2R + d. Neighbours wrap when wrap is true.
+        /// Returns (face index, W) for every leg that can be measured.
+        /// </summary>
+        public static List<(int face, double width)> LegWidths(IList<IList<double[]>> faces, IList<double> covers, double d, bool wrap)
+        {
+            var r = new List<(int, double)>();
+            int n = faces.Count;
+            for (int i = 0; i < n; i++)
+            {
+                int a = i - 1, b = i + 1;
+                if (wrap) { a = (a + n) % n; b %= n; }
+                if (a < 0 || b >= n || a == b || a == i) continue;
+                var na = Normal(faces[a]); var nb = Normal(faces[b]);
+                if (na == null || nb == null || Math.Abs(na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2]) < 0.999) continue;
+                double gap = PlaneDistance(faces[b][0], faces[a][0], na);
+                r.Add((i, gap - covers[a] - covers[b] - d));
+            }
+            return r;
+        }
+
+        /// <summary>
+        /// Moves the polygon points at the smallest and largest position along unit direction u to tMin / tMax (B2 end cover).
+        /// shortcut: only the extreme points move, so the face must end square to u (box-like parts); upgrade for skewed ends.
+        /// </summary>
+        public static List<double[]> TrimAlong(IList<double[]> pts, double[] u, double tMin, double tMax, double tol = 0.5)
+        {
+            var t = pts.Select(p => p[0] * u[0] + p[1] * u[1] + p[2] * u[2]).ToList();
+            double lo = t.Min(), hi = t.Max();
+            return pts.Select((p, i) =>
+            {
+                double to = Math.Abs(t[i] - lo) <= tol ? tMin : Math.Abs(t[i] - hi) <= tol ? tMax : t[i];
+                return new[] { p[0] + (to - t[i]) * u[0], p[1] + (to - t[i]) * u[1], p[2] + (to - t[i]) * u[2] };
+            }).ToList();
+        }
+
+        public static double[] Cross(double[] a, double[] b) => new[] { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+
+        public static double[] Unit(double[] a)
+        {
+            double l = Math.Sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+            return l < 1e-9 ? null : new[] { a[0] / l, a[1] / l, a[2] / l };
+        }
+
+        public static double Length(IList<double[]> line)
+        {
+            double s = 0;
+            for (int i = 0; i + 1 < line.Count; i++) s += Math.Sqrt(Sq(line[i + 1][0] - line[i][0]) + Sq(line[i + 1][1] - line[i][1]) + Sq(line[i + 1][2] - line[i][2]));
+            return s;
         }
         private static bool OnSegment(double x, double y, double x1, double y1, double x2, double y2)
         {

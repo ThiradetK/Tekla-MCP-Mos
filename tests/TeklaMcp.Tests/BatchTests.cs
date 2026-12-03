@@ -55,7 +55,36 @@ namespace TeklaMcp.Tests
             Assert.False(r.IsError);
             Assert.Equal(1, (int)r.Data["deferred_steps"]);
             Assert.True((bool)r.Data["steps"][1]["deferred"]);
-            Assert.NotEmpty((JArray)r.Data["objects"]);   // DESTRUCTIVE previews must list objects
+            Assert.All((JArray)r.Data["objects"], o => Assert.NotNull(o["count"]));   // short preview (B5): counts by tool / type / name
+            var args = Steps(("tekla_create_beam", new JObject()), ("tekla_modify_objects", new JObject { ["guid"] = "{{step1.guid}}" }));
+            args["detail"] = true;
+            var full = b.Preview(args);
+            Assert.Null(full.Data["objects"][0]["count"]);   // detail:true: every planned object
+        }
+
+        [Fact]
+        public void Summary_CountsCreatesAndListsEveryDelete()
+        {
+            var objects = new JArray(
+                new JObject { ["step"] = 1, ["tool"] = "tekla_create_beam", ["type"] = "Beam", ["name"] = "B1" },
+                new JObject { ["step"] = 2, ["tool"] = "tekla_create_beam", ["type"] = "Beam", ["name"] = "B1" },
+                new JObject { ["step"] = 3, ["tool"] = "tekla_create_beam", ["type"] = "Beam", ["name"] = "C1" },
+                new JObject { ["step"] = 4, ["tool"] = "tekla_delete_objects", ["guid"] = "g1", ["type"] = "Beam", ["name"] = "OLD", ["weight_kg"] = 12.5 });
+            var rows = new JArray(new JObject
+            {
+                ["step"] = 4, ["tool"] = "tekla_delete_objects", ["summary"] = "DELETE 1",
+                ["preview"] = new JObject { ["attached_objects_may_be_deleted"] = new JArray(new JObject { ["guid"] = "r1", ["type"] = "RebarSet", ["name"] = "X", ["bars"] = 40 }) }
+            });
+            var s = BatchTool.Summary(4, 0, rows, objects, new JArray());
+            var counts = ((JArray)s["objects"]).Where(o => (string)o["action"] == "create").ToList();
+            Assert.Equal(2, counts.Count);
+            Assert.Equal(2, (int)counts.Single(c => (string)c["name"] == "B1")["count"]);
+            Assert.Equal(1, (int)s["delete_count"]);
+            var del = ((JArray)s["objects"]).Single(o => (string)o["action"] == "delete");
+            Assert.Equal("g1", (string)del["guid"]);
+            Assert.Null(del["weight_kg"]);           // identifying fields only
+            Assert.Equal("r1", (string)s["attached_objects_may_be_deleted"][0]["guid"]);
+            Assert.Null(s["steps"][0]["preview"]);
         }
 
         [Theory]
@@ -154,7 +183,7 @@ namespace TeklaMcp.Tests
             Assert.Contains("mixes references with existing objects", (string)mixed.Data["error"]["message"]);
             var onlyRefs = b.Preview(Steps(("tekla_create_beam", new JObject()), ("tekla_delete_objects", new JObject { ["guids"] = new JArray("{{step1.guid}}", "{{step1.guids[1]}}") })));
             Assert.False(onlyRefs.IsError);
-            var listed = ((JArray)onlyRefs.Data["objects"]).Where(o => (string)o["tool"] == "tekla_delete_objects").ToList();
+            var listed = ((JArray)onlyRefs.Data["objects"]).Where(o => (string)o["action"] == "delete").ToList();
             Assert.Equal(2, listed.Count);                                  // each deleted object is listed with the step that creates it
             Assert.All(listed, o => Assert.Equal(1, (int)o["created_by_step"]));
         }

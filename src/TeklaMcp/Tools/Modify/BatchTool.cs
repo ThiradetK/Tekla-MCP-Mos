@@ -45,7 +45,9 @@ namespace TeklaMcp.Tools.Modify
                     // Free-form here: each step's args are validated against that step tool's own schema.
                     ["args"] = new JObject { ["type"] = "object", ["description"] = "Arguments of the step tool, without mode/confirm_token." }
                 }, "tool", "args"), "1-" + MaxSteps + " steps, run in order. args are that tool's arguments without mode/confirm_token. " +
-                    "A GUID argument may be \"{{stepN.guid}}\" or \"{{stepN.guids[K]}}\" to use what step N (1-based, earlier) created.")
+                    "A GUID argument may be \"{{stepN.guid}}\" or \"{{stepN.guids[K]}}\" to use what step N (1-based, earlier) created."),
+                ["detail"] = S.Boolean("Preview only: true returns every step's full preview and every planned object. Default false: a short summary " +
+                    "(objects to create counted by tool, type and name; every object to delete is still listed).")
             }, "steps");
         }
 
@@ -116,12 +118,57 @@ namespace TeklaMcp.Tools.Modify
             if (plannedObjects + deferred > TeklaWrite.SaveWarningCount)
                 warnings.Add("This batch touches many objects. The Open API has no undo: save the model first (tekla_save_model).");
             warnings.Add("If a step fails during apply, the batch stops; steps already applied are NOT undone.");
-            var data = new JObject
-            {
-                ["applied"] = false, ["step_count"] = steps.Count, ["deferred_steps"] = deferred,
-                ["steps"] = rows, ["objects"] = objects, ["warnings"] = warnings
-            };
+            var data = (bool?)args["detail"] == true
+                ? new JObject { ["applied"] = false, ["step_count"] = steps.Count, ["deferred_steps"] = deferred, ["steps"] = rows, ["objects"] = objects, ["warnings"] = warnings }
+                : Summary(steps.Count, deferred, rows, objects, warnings);
             return ToolResult.Ok("Batch of " + steps.Count + " step(s): " + (steps.Count - deferred) + " previewed, " + deferred + " deferred (use earlier steps' objects).", data);
+        }
+
+        /// <summary>
+        /// B5: short preview. Objects to create are counted by tool / type / name; objects to delete stay listed one by one (safety rule),
+        /// with their identifying fields only. detail:true gives the full preview.
+        /// </summary>
+        internal static JObject Summary(int stepCount, int deferred, JArray rows, JArray objects, JArray warnings)
+        {
+            var counts = new SortedDictionary<string, (string tool, string type, string name, int n)>(StringComparer.Ordinal);
+            var deletes = new JArray();
+            foreach (JObject o in objects)
+            {
+                string tool = (string)o["tool"];
+                if (tool == "tekla_delete_objects")
+                {
+                    var d = new JObject { ["action"] = "delete" };
+                    foreach (var k in new[] { "step", "guid", "id", "type", "name", "profile", "delete", "created_by_step" })
+                        if (o[k] != null) d[k] = o[k].DeepClone();
+                    if (d.Count <= 2) { d = (JObject)o.DeepClone(); d["action"] = "delete"; }   // unknown row layout: keep it whole rather than lose what is deleted
+                    deletes.Add(d);
+                    continue;
+                }
+                string type = (string)o["type"] ?? "", name = (string)o["name"] ?? "";
+                string key = tool + "|" + type + "|" + name;
+                counts[key] = counts.TryGetValue(key, out var c) ? (tool, type, name, c.n + 1) : (tool, type, name, 1);
+            }
+            // objects that may go with a deleted part (bolts, welds, rebar, cuts, components): listed too, identifying fields only
+            var attached = new JArray();
+            foreach (JObject r in rows)
+                if ((string)r["tool"] == "tekla_delete_objects" && r["preview"]?["attached_objects_may_be_deleted"] is JArray att)
+                    foreach (JObject o in att)
+                    {
+                        var d = new JObject { ["step"] = r["step"] };
+                        foreach (var k in new[] { "guid", "type", "name" }) if (o[k] != null) d[k] = o[k].DeepClone();
+                        attached.Add(d);
+                    }
+            return new JObject
+            {
+                ["applied"] = false, ["step_count"] = stepCount, ["deferred_steps"] = deferred, ["detail"] = false,
+                ["attached_objects_may_be_deleted"] = attached,
+                ["steps"] = new JArray(rows.Select(r => new JObject { ["step"] = r["step"], ["tool"] = r["tool"], ["summary"] = r["summary"], ["deferred"] = r["deferred"] ?? false })),
+                // the safety gate needs "objects" in a destructive preview: one row per tool/type/name to create (with count), every delete one by one
+                ["objects"] = new JArray(counts.Values.Select(c => (JToken)new JObject { ["action"] = "create", ["tool"] = c.tool, ["type"] = c.type, ["name"] = c.name, ["count"] = c.n }).Concat(deletes)),
+                ["delete_count"] = deletes.Count,
+                ["warnings"] = warnings,
+                ["note"] = "Short preview. Call again with detail:true for every step's full preview (the confirm_token is the same only if detail is the same in apply)."
+            };
         }
 
         // ================= apply =================

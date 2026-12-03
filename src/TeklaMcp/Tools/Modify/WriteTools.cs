@@ -274,7 +274,9 @@ namespace TeklaMcp.Tools.Modify
 
             yield return new WorkerWriteTool(w, "tekla_create_rebar", "Create reinforcement",
                 "Create reinforcement in a concrete part. kind=set (default): a Tekla rebar set from leg_faces + guidelines; Tekla generates the bars on commit, " +
-                "and the cover of each leg face is measured from the bars and corrected to cover_mm. Bar ends stop at Tekla's own end cover (not set by this tool). " +
+                "and the cover of each leg face is measured from the bars and corrected to cover_mm. Bar ends stop at Tekla's own end cover unless end_cover is given (1 leg face). " +
+                "After apply every bar is checked against the part solid: signed cover below the requested cover (leg faces, end_cover) or points outside every part = verification ok:false. " +
+                "The preview predicts the bar count of a target spacing zone, warns when the real spacing is larger, and warns when stirrup bends do not fit (W < 2R + d). " +
                 "kind=single / group: points_mm is the bar shape polygon; a group is distributed from start_mm to end_mm at target spacing_mm. " +
                 "Grade + size are checked against the rebar catalog. Cover, spacing, offsets and hooks come only from the caller.",
                 ToolLevel.Write, new JObject
@@ -283,10 +285,18 @@ namespace TeklaMcp.Tools.Modify
                     ["leg_faces"] = LegFaces(), ["guidelines"] = Guidelines(),
                     ["layer_order_number"] = S.Integer("set: layer order (1 = outermost). Default 1.", 1),
                     ["close_shape"] = S.Boolean("set: Tekla CloseShape. Default false (spike S9: true breaks a 4-face stirrup)."),
+                    ["end_cover"] = S.Object(new JObject
+                    {
+                        ["start_mm"] = S.Number("Cover at the bar start (the end at the first contour point), mm.", 0),
+                        ["end_mm"] = S.Number("Cover at the other bar end, mm.", 0),
+                        ["start_type"] = S.String("bar_end (default): cover to the straight bar tip; hook_leg: cover to the surface of a hook leg added later at this end (contour edge = surface − cover − d/2).", new[] { "bar_end", "hook_leg" }),
+                        ["end_type"] = S.String("Same as start_type for the other end.", new[] { "bar_end", "hook_leg" })
+                    }, "start_mm", "end_mm"),
                     ["father_part_guid"] = S.String("Concrete part GUID that holds the rebar."),
                     ["points_mm"] = S.Array(S.Array(S.Number("mm"), "[x, y, z]"), "single/group: bar shape points (2-99), global mm."),
                     ["grade"] = S.String("Rebar grade, e.g. \"SD40\"."), ["size"] = S.String("Rebar size, e.g. \"16\"."),
                     ["name"] = S.String("Rebar name."), ["class"] = S.Integer("Class number.", 0),
+                    ["usage"] = S.String("Catalog row for the bend radius: tie_stirrup (default) or main (e.g. SD40 20: R 40 / R 240).", new[] { "tie_stirrup", "main" }),
                     ["start_mm"] = Pt("group: distribution start point"), ["end_mm"] = Pt("group: distribution end point"),
                     ["spacing_mm"] = S.Number("group: spacing, mm.", 1),
                     ["spacings_mm"] = S.Array(S.Number("mm"), "group: several spacings (e.g. exact_spacings)."),

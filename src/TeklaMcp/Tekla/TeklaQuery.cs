@@ -277,7 +277,7 @@ namespace TeklaMcp.Tekla
                     while (re.MoveNext()) rows.Add(new JObject
                     {
                         ["name"] = re.Current.Grade + " " + re.Current.Size, ["grade"] = re.Current.Grade, ["size"] = re.Current.Size, ["usage"] = re.Current.Usage,
-                        ["nominal_diameter_mm"] = re.Current.NominalDiameter, ["bend_radius_mm"] = re.Current.BendRadius, ["weight_kg_m"] = re.Current.WeightPerLenght, ["area_mm2"] = re.Current.CrossSectionArea
+                        ["nominal_diameter_mm"] = re.Current.NominalDiameter, ["actual_diameter_mm"] = re.Current.ActualDiameter, ["bend_radius_mm"] = re.Current.BendRadius, ["weight_kg_m"] = re.Current.WeightPerLenght, ["area_mm2"] = re.Current.CrossSectionArea
                     });
                     break;
                 case "mesh":

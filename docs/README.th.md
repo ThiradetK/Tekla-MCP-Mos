@@ -161,6 +161,13 @@ Settings → Apps → Installed apps → **Tekla MCP Server** → Uninstall
   - `settings` เลือกไฟล์ตั้งค่า DWG/DXF (`*.dwgsetting`) ได้ และรองรับ prefix/suffix ของไฟล์นั้น ควรระบุทุกครั้ง เพราะถ้าไม่ระบุ Tekla จะใช้ค่าล่าสุด และถ้าค่านั้นมี prefix/suffix โปรแกรมจะหาไฟล์ไม่เจอและลบทิ้ง
   - license Educational ใส่ลายน้ำใน PDF
 - `tekla_batch_execute`: รวมคำสั่งแก้โมเดลได้ถึง 100 ขั้นใน preview + อนุมัติครั้งเดียว ขั้นหลังอ้าง object ที่ขั้นก่อนสร้างได้ด้วย `{{stepN.guid}}` หรือ `{{stepN.guids[K]}}` (ขั้นที่อ้างจะถูกตรวจแค่ argument ตอน preview และตรวจเต็มตอน apply) ถ้าขั้นใดล้มตอน apply จะหยุดทันที ขั้นที่ทำไปแล้วไม่ถูก undo
+  - preview แบบสั้นเป็นค่าเริ่มต้น: นับของที่จะสร้างตาม tool / ชนิด / ชื่อ และยังแสดงทุกชิ้นที่จะถูกลบ (รวมของที่ติดอยู่) ใส่ `detail: true` ถ้าต้องการ preview เต็มของทุกขั้น (ค่า `detail` ตอน apply ต้องเหมือนตอน preview)
+- Rebar set (`tekla_create_rebar` kind=set) ตรวจหลัง apply จากรูปเหล็กจริงเทียบกับ solid ของชิ้นแม่: cover แบบมีเครื่องหมาย (ด้านข้างและขาขอ = ระยะ − รัศมีเหล็ก, ปลายเหล็กตรง = ระยะปลายถึงผิว) ต่ำกว่า cover ที่สั่ง หรือมีจุดอยู่นอกทุกชิ้น → `verification.ok` = false (`geometry_check` บอกจุดและหน้าที่ต่ำสุด) `tekla_create_rebar_end_detail` ตรวจแบบเดียวกันหลัง apply
+  - `end_cover` (`start_mm`, `end_mm`, `start_type`/`end_type` = `bar_end` | `hook_leg`) ใช้ได้กับ set ที่มี leg face เดียว: โปรแกรมเลื่อนขอบ contour เป็น ผิว − cover (ปลายตรง) หรือ ผิว − (cover + d/2) (ขาขอที่จะใส่ภายหลัง) d = เส้นผ่านศูนย์กลางจริงจาก catalog; รองรับเฉพาะชิ้นที่ปลายตั้งฉากกับเหล็ก
+  - preview ทำนายจำนวนเหล็กของ zone `target` (zone เดียว 100 % relative, offset exact) และเตือนเมื่อระยะจริงมากกว่าที่สั่ง (Tekla เพิ่มช่องเมื่อเศษของ span/s ≥ 0.1) และเตือนเมื่อปลอกงอไม่ได้ (W < 2R + d)
+  - `tekla_create_rebar_end_detail`: เตือนเมื่อ `custom_hook` ใช้รัศมีไม่ตรงกับ catalog (spike S18: ขอทั้งสองปลายรัศมีอื่นได้ shape 99 ตาราง A/B/C ว่าง; รัศมี = รัศมีของ set หรือ `hook_90_degrees` ได้ shape 21) และหลัง apply ถ้าเหล็กไม่เปลี่ยนเลย (เส้น curve ไม่ตัดเหล็ก) จะแจ้ง ok:false
+  - รัศมีดัดใช้แถว tie/stirrup ของ catalog เป็นค่าเริ่มต้น (SD40 20: R 40) ใส่ `usage: "main"` ถ้าต้องการแถว main (R 240) ผลแสดงใน `bend_radius_usage`
+  - `tekla_list_catalog kind=rebar` และ `tekla_get_rebar_details` คืน `actual_diameter_mm` (SD40: 10→12, 12→14, 16→18, 20→22, 25→29, 28→32, 32→36) และ shape code ของเหล็ก (`shape_codes`, `shape_code`)
 
 ## Build จาก source
 
