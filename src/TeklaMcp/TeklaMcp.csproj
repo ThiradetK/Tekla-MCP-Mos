@@ -30,4 +30,13 @@
     <PackageReference Include="Tekla.Structures.Catalogs" Version="2026.0.3" ExcludeAssets="runtime" />
     <PackageReference Include="Tekla.Structures.Datatype" Version="2026.0.3" ExcludeAssets="runtime" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Phase 20: window capture (System.Drawing) and PDF to PNG (Windows.Data.Pdf). The winmd files ship with Windows 10/11; nothing is copied. -->
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Runtime" />
+    <Reference Include="Windows.Foundation"><HintPath>C:\Windows\System32\WinMetadata\Windows.Foundation.winmd</HintPath><Private>false</Private></Reference>
+    <Reference Include="Windows.Data"><HintPath>C:\Windows\System32\WinMetadata\Windows.Data.winmd</HintPath><Private>false</Private></Reference>
+    <Reference Include="Windows.Graphics"><HintPath>C:\Windows\System32\WinMetadata\Windows.Graphics.winmd</HintPath><Private>false</Private></Reference>
+    <Reference Include="Windows.Storage"><HintPath>C:\Windows\System32\WinMetadata\Windows.Storage.winmd</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
 </Project>

@@ -77,6 +77,9 @@ namespace TeklaMcp.Core
             return full;
         }
 
+        /// <summary>Text usable as a file name: characters Windows does not allow become "_".</summary>
+        public static string SafeFileName(string s) => new string((s ?? "").Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c).ToArray()).Trim();
+
         /// <summary>Removes one trailing extension (e.g. ".ifc") and nothing else: "tower.v2" stays "tower.v2".</summary>
         public static string TrimExtension(string name, string extension)
         {

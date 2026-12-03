@@ -30,6 +30,8 @@ namespace TeklaMcp
                 return WorkerHost.Run(stdin, stdout);
             }
 
+            if (args.Length == 3 && args[0] == PdfImages.Switch) return PdfImages.ChildMain(args[1], args[2]);
+
             string exe = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
             if (args.Length > 0)
                 return Registrar.Run(args, exe, new StreamWriter(stdout) { AutoFlush = true });

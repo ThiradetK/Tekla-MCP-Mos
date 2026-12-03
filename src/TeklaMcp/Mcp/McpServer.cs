@@ -211,9 +211,11 @@ namespace TeklaMcp.Mcp
         internal static JObject ToMcp(ToolResult r)
         {
             string json = r.Data.ToString(Formatting.Indented);
+            var content = new JArray(new JObject { ["type"] = "text", ["text"] = r.Summary + "\n\n" + json });
+            foreach (var png in r.Images) content.Add(new JObject { ["type"] = "image", ["data"] = png, ["mimeType"] = "image/png" });
             return new JObject
             {
-                ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = r.Summary + "\n\n" + json }),
+                ["content"] = content,
                 ["structuredContent"] = r.Data,
                 ["isError"] = r.IsError
             };
