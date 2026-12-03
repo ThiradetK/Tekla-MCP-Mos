@@ -1,4 +1,5 @@
-using System;
+﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using Newtonsoft.Json;
 
@@ -27,6 +28,9 @@ namespace TeklaMcp.Core
 
         /// <summary>More folders (absolute paths) that the output_dir argument of the export tools may use, with their subfolders. exportDir is always allowed.</summary>
         [JsonProperty("allowedExportDirs")] public string[] AllowedExportDirs { get; set; } = new string[0];
+
+        /// <summary>Default rebar name by grade prefix when a create call gives no name (e.g. {"SD": "DB", "SR": "RB"}). Longest prefix wins. Empty = no default.</summary>
+        [JsonProperty("rebarNameByGradePrefix")] public Dictionary<string, string> RebarNameByGradePrefix { get; set; } = new Dictionary<string, string>();
 
         public static string DefaultPath => Path.Combine(Paths.AppData, "settings.json");
 

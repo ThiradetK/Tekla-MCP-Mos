@@ -15,7 +15,7 @@ namespace TeklaMcp.Tekla
     /// on the face, and AdditonalOffset then equals the cover. The Offset value reads back 0 and is ignored.
     /// Cover is the caller's value. It is measured from the bar geometry after apply, corrected once through AdditonalOffset, and checked.
     /// </summary>
-    internal sealed class TeklaRebar
+    internal sealed partial class TeklaRebar
     {
         public const double CoverTol = 1.0; // mm, measured cover vs requested
         private const double Tol = 0.5;     // mm, geometry read-back
@@ -41,6 +41,7 @@ namespace TeklaMcp.Tekla
             bool close = (bool?)p["close_shape"] ?? false;
             var endCover = EndCover(father, faces, guides, p["end_cover"] as JObject, d);
             var warnings = new JArray();
+            if (RebarNames.Warning((string)p["name"]) is string nameWarning) warnings.Add(nameWarning);
             var prediction = SpacingPrediction(guides, warnings);
             foreach (var (face, width) in RebarMath.LegWidths(faces.Select(f => Arr(f.Pts)).ToList(), faces.Select(f => f.Cover).ToList(), d, close || faces.Count >= 4))
                 if (width < 2 * radius + d)
@@ -84,7 +85,8 @@ namespace TeklaMcp.Tekla
                 mism.Add("bar count " + bars + ", predicted " + prediction[0]["bars"] + " (target spacing rule, PLAN 11.2.2)");
             double required = faces.Min(f => f.Cover);
             if (endCover != null) required = Math.Min(required, Math.Min((double)endCover["start_mm"], (double)endCover["end_mm"]));
-            row["geometry_check"] = VerifyBars(m, s, required, endCover == null, mism);
+            if (p["_required_cover_mm"] != null) required = (double)p["_required_cover_mm"];   // internal (not in the schema): set by tekla_create_footing_rebar
+            row["geometry_check"] = VerifyBars(m, s, required, endCover == null && p["_required_cover_mm"] == null, mism);
             if (warnings.Count > 0) row["warnings"] = warnings;
             return W.Applied("Created " + what + ", " + row["bars"]["number_of_bars"] + " bar(s).", new TSM.ModelObject[] { s }, new JArray(row), mism);
         }
@@ -148,7 +150,8 @@ namespace TeklaMcp.Tekla
                 row["warnings"] = new JArray("Bars with shape 99 after this modifier: schedules show no DIM_A/B/C for them (see the custom_hook radius note).");
             // Reference cover: the smallest leg face offset (= the cover, FROM_LEGFACE_BAR_EDGE), as created and corrected by tekla_create_rebar.
             var offs = set.LegFaces.Where(f => f.OffsetType == TSM.RebarLegFace.OffsetTypeEnum.FROM_LEGFACE_BAR_EDGE).Select(f => f.AdditonalOffset).ToList();
-            if (offs.Count > 0) row["geometry_check"] = VerifyBars(m, set, offs.Min(), true, mism);
+            if (p["_required_cover_mm"] != null) row["geometry_check"] = VerifyBars(m, set, (double)p["_required_cover_mm"], false, mism);   // internal: footing rebar
+            else if (offs.Count > 0) row["geometry_check"] = VerifyBars(m, set, offs.Min(), true, mism);
             return W.Applied("Created " + what + ".", new TSM.ModelObject[] { mod }, new JArray(row), mism);
         }
 

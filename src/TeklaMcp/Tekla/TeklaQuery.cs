@@ -243,6 +243,9 @@ namespace TeklaMcp.Tekla
             return dirs;
         }
 
+        internal bool IsConcrete(string material) =>
+            CatalogRows("material").Any(r => string.Equals((string)r["name"], material, StringComparison.OrdinalIgnoreCase) && (string)r["material_type"] == "MATERIAL_CONCRETE");
+
         internal List<JObject> CatalogRows(string kind)
         {
             if (_catalogCache.TryGetValue(kind ?? "", out var cached)) return cached;

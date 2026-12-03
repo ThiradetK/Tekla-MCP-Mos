@@ -42,8 +42,7 @@ namespace TeklaMcp.Tekla
             return x;
         }
 
-        private bool IsConcrete(string material) =>
-            _query.CatalogRows("material").Any(r => string.Equals((string)r["name"], material, StringComparison.OrdinalIgnoreCase) && (string)r["material_type"] == "MATERIAL_CONCRETE");
+        private bool IsConcrete(string material) => _query.IsConcrete(material);
 
         private static string CastUnit(string v)
         {
@@ -444,6 +443,85 @@ namespace TeklaMcp.Tekla
                 ["applied"] = true, ["affected"] = new JArray(), ["changes"] = changes, ["project_info"] = ProjectInfo(new JObject()),
                 ["verification"] = new JObject { ["ok"] = mism.Count == 0, ["mismatches"] = mism }
             };
+        }
+            // ================= Phase 19 C2: concrete covers for rebar sets (part UDAs) =================
+
+        private static JObject CoverValues(TSM.ModelObject o)
+        {
+            var r = new JObject();
+            int cs = 0; r["coordinate_system"] = o.GetUserProperty(RebarCovers.CoordUda, ref cs) ? RebarCovers.CoordName(cs) + " (" + cs + ")" : null;
+            foreach (var f in RebarCovers.Fields) { double d = 0; r[f + "_mm"] = o.GetUserProperty(RebarCovers.Uda(f), ref d) ? (JToken)d : null; }
+            return r;
+        }
+
+        /// <summary>Bars per rebar set of a part (generated bars point to their set).</summary>
+        private static Dictionary<string, int> SetBarCounts(TSM.Part pt) =>
+            TeklaQuery.Each(pt.GetReinforcements()).OfType<TSM.SingleRebar>().Select(b => b.GetRebarSet()).Where(x => x != null)
+                      .GroupBy(Guid).ToDictionary(g => g.Key, g => g.Count());
+
+        private JObject SetRebarSetCovers(TSM.Model m, JObject p, bool apply)
+        {
+            (string cs, Dictionary<string, double> covers) req;
+            try { req = RebarCovers.Parse(p); } catch (ArgumentException e) { throw Invalid(e.Message); }
+            var (found, missing) = TeklaQuery.Fetch(m, p["part_guids"] ?? throw Invalid("part_guids is required."));
+            if (missing.Count > 0) throw Invalid("Objects not found: " + string.Join(", ", missing.Take(20)));
+            if (found.Count == 0 || found.Count > MaxObjects) throw Invalid("part_guids must contain 1-" + MaxObjects + " parts.");
+            var bad = found.Where(o => !(o is TSM.Part pt) || !IsConcrete(pt.Material.MaterialString)).Select(Guid).ToList();
+            if (bad.Count > 0) throw Invalid("Not concrete parts: " + string.Join(", ", bad.Take(20)));
+            var to = new JObject { ["coordinate_system"] = req.cs + " (" + RebarCovers.CoordValue(req.cs) + ")" };
+            foreach (var kv in req.covers) to[kv.Key + "_mm"] = kv.Value;
+            var rows = new JArray(); int bars = 0;
+            foreach (var pt in found.OfType<TSM.Part>())
+            {
+                var row = TeklaQuery.Brief(pt);
+                row["from"] = CoverValues(pt); row["to"] = to.DeepClone();
+                int n = TeklaQuery.Each(pt.GetReinforcements()).Count(); row["rebar_objects"] = n; bars += n;
+                row["rebar_set_bars"] = JObject.FromObject(SetBarCounts(pt));
+                rows.Add(row);
+            }
+            var pv = Preview("Set concrete covers for rebar sets on " + rows.Count + " part(s): " + req.cs + ", " +
+                             string.Join(", ", req.covers.Select(kv => kv.Key + " " + kv.Value + " mm")) + ".", new JObject { ["parts"] = rows });
+            var w = (JArray)pv["warnings"];
+            w.Add("Rebar sets of these parts update at once (spike S19): leg faces with offset type from_concrete_cover take these covers; bar ends follow them for every offset type. " + bars + " rebar object(s) belong to these parts.");
+            if (req.cs == "global") w.Add("Global: sides_mm applies to all vertical faces, also the bar ends along the part.");
+            w.Add("Tekla drops bars whose centre would be closer to a face than its cover + d/2 (Phase 19 test: sides 55 on a footing whose edge bars were 61 mm from the side faces " +
+                  "removed those edge bars, 9 → 7 and 6 → 4 bars). Apply reports the bar count of every rebar set before and after.");
+            Warn(pv, rows.Count);
+            if (!apply) return pv;
+
+            var mism = new JArray(); var objs = new JArray();
+            var countsBefore = found.OfType<TSM.Part>().ToDictionary(Guid, SetBarCounts);
+            foreach (var pt in found.OfType<TSM.Part>())
+            {
+                if (!pt.SetUserProperty(RebarCovers.CoordUda, RebarCovers.CoordValue(req.cs))) mism.Add(Guid(pt) + ": SetUserProperty " + RebarCovers.CoordUda + " returned false");
+                foreach (var kv in req.covers)
+                    if (!pt.SetUserProperty(RebarCovers.Uda(kv.Key), kv.Value)) mism.Add(Guid(pt) + ": SetUserProperty " + RebarCovers.Uda(kv.Key) + " returned false");
+                if (!pt.Modify()) mism.Add(Guid(pt) + ": Modify() returned false");
+            }
+            m.CommitChanges();
+            var changed = new List<string>();
+            foreach (var pt in found.OfType<TSM.Part>())
+            {
+                pt.Select();
+                var row = TeklaQuery.Brief(pt); var now = CoverValues(pt); row["covers"] = now; objs.Add(row);
+                var after = SetBarCounts(pt); var sets = new JArray();
+                foreach (var g in countsBefore[Guid(pt)].Keys.Union(after.Keys))
+                {
+                    int b0 = countsBefore[Guid(pt)].TryGetValue(g, out var x0) ? x0 : 0, b1 = after.TryGetValue(g, out var x1) ? x1 : 0;
+                    sets.Add(new JObject { ["guid"] = g, ["bars_before"] = b0, ["bars_after"] = b1 });
+                    if (b0 != b1) changed.Add("rebar set " + g + " of part " + Guid(pt) + ": " + b0 + " → " + b1 + " bars");
+                }
+                row["rebar_sets"] = sets;
+                if ((string)now["coordinate_system"] != (string)to["coordinate_system"]) mism.Add(Guid(pt) + ": coordinate_system read back " + (now["coordinate_system"] ?? "null"));
+                foreach (var kv in req.covers)
+                {
+                    var got = (double?)now[kv.Key + "_mm"];
+                    if (got == null || Math.Abs(got.Value - kv.Value) > 0.01) mism.Add(Guid(pt) + ": " + kv.Key + "_mm read back " + (got?.ToString() ?? "null"));
+                }
+            }
+            var res = Applied("Set concrete covers for rebar sets on " + objs.Count + " part(s)." + (changed.Count > 0 ? " " + changed.Count + " rebar set(s) changed their bar count (see warnings)." : ""), found, objs, mism);
+            res["warnings"] = new JArray(changed.Select(x => "Tekla changed the bars: " + x + "."));
+            return res;
         }
     }
 }

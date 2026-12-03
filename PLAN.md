@@ -529,6 +529,28 @@ Flow 2 ขั้น:
   สรุป: ได้ shape 21 เมื่อรัศมีขอเท่ากับรัศมีดัดใน catalog หรือใช้ขอมาตรฐาน ส่วน R60 ที่น้อยกว่า catalog ได้ 99 (ไม่ได้ทดสอบ R อื่นระหว่าง 60 และ 240)
 - ❌ B4: เหล็ก U จาก 3 leg face (ผิวปลาย + ผิวล่าง + ผิวปลาย) ได้เหล็กตรง `00` ทั้งสองแบบที่ลอง (end face reversed และเรียงผิวล่างก่อน) Tekla ไม่สร้างขาจาก leg face ปลาย ยังไม่ทราบสาเหตุ
 
+### 11.2.3 Phase 19: spike S19 (`Probe26`, 2026-12-03, ผู้ใช้อนุญาต; อนุมัติผลงาน 2026-12-03)
+
+การทดสอบ: โมเดล `Rebar-from-MCP` คานทดสอบตามแกน +x ที่ x 100 ม. (ผิว y −750) รัน 3 รอบ (`read`, `run`, `run2`) แต่ละรอบลบของที่สร้างหมด (เหลือ 0) ไม่ได้บันทึกโมเดล
+
+ผล:
+- ✅ C2 ชื่อ UDA อ่านจาก `Environments\common\system\objects_rebar_set.inp` (แท็บ "RebarSet" ของ concrete beam, column และอื่น ๆ): `__CovThickCoordSys` (option: "", j_Global, j_Local), `__CovThickTop`, `__CovThickBottom`, `__CovThickSides`, `__CovThickFront`, `__CovThickBack`, `__CovThickStart`, `__CovThickEnd`
+- ✅ `SetUserProperty(name, int|double)` คืน true แล้ว `Modify` + `CommitChanges` ใช้ได้ `GetUserProperty` อ่านกลับได้ (coord เป็น int, ระยะเป็น double) แต่ `GetAllUserProperties`, `GetIntegerUserProperties` และ `GetDoubleUserProperties` **ไม่แสดง** ค่าเหล่านี้ และอ่าน coord เป็น string คืน false
+- ✅ rebar set ที่มีอยู่ปรับตามทันทีหลังแก้ชิ้นและ commit โดยไม่ต้องแก้ set
+- ✅ leg face แบบ FROM_CONCRETE_COVER (AdditonalOffset 0): cover ตาม UDA (bottom 70 → 70, 80 → 80) ถ้าไม่มี UDA ได้ 25
+- ⚠️ leg face แบบ FROM_LEGFACE_BAR_EDGE + AdditonalOffset 50: cover ของ leg ยังเป็น 50 แต่**ปลายเหล็กตาม UDA ด้วย**
+- ✅ ค่า coord: **0 = Global** (ปลายทิศ x และผิว y −750 ได้ sides 55, ล่าง bottom 71, ปลายบน top 61); **1, 2 และ 3 ทำงานเป็น Local** (ปลาย x = start 43 / end 44, ผิว y −750 = front 41, ล่าง 71, บน 61) รอบแรก coord 1 ที่ไม่ได้ตั้ง start/end ได้ปลาย 25 (ค่าเริ่มต้น)
+- ❓ ปลายล่างของเหล็กใน set ด้านข้างอ่านได้ 60 ทุกกรณี (ไม่ใช่ bottom 71) ยังอธิบายไม่ได้
+- ✅ guideline offset แบบ exact ของ B1 ไม่ขึ้นกับ cover ของชิ้น (ด้าน y 89 = 100 − 11)
+- ยังไม่ได้ทดสอบ: `end_cover` ของ Phase 18 ร่วมกับ start/end/sides ของชิ้น, ค่า local กับคานที่หมุน, column
+- สร้างแล้ว (78 tools, 208 unit tests) `tests\integration\phase19.ps1 -Apply` ผ่านบน `Rebar-from-MCP` (ผู้ใช้อนุญาต 2026-12-03, ลบของทดสอบหมด): เสา size 1000x1500 ได้ solid 1000 x 1500 x 800; footing rebar 12 objects ใน 1.9 วินาที เหล็ก 9/6/9/6 เส้น cover ต่ำสุด 50 ทุก set ปลายขอล่างที่ z 250 บนที่ −450; shape 12 หลังใส่ขอปลายแรก และ 99 หลังครบสองปลาย (R 60 ≠ 40 ใน catalog ตามที่เตือน); cover local 61/71/43 อ่านกลับตรง
+- ทดสอบเพิ่ม (`phase19-extra.ps1`, ผู้ใช้ขอ): ตั้ง global sides 55 บนฐานที่มีเหล็ก C1 แล้ว **Tekla ตัดเหล็กเส้นริมทิ้ง** (9 → 7, 6 → 4 เพราะศูนย์กลางเหล็กริมห่างผิวข้าง 61 < 55 + d/2) ปลายขอและระดับไม่เปลี่ยน; tool จึงเตือนใน preview และรายงานจำนวนเหล็กก่อน/หลังทุก set ตอน apply; คานแนว +y: local start 43 / end 44 ได้ปลายตรงผิวต้น/ปลาย, global sides 55 ได้ปลาย 55 ทั้งสองข้าง และ cover ของ leg face 50 คงเดิม; ดูบนจอ Tekla: ขอล่างชี้ขึ้น ขอบนชี้ลง ขาอยู่ในคอนกรีต ขาบน/ล่างทับกันตามที่เตือน
+- ทดสอบเพิ่มรอบ 2 (ส่วน C ของ `phase19-extra.ps1`): ฐานขนาด F3 1000x1800x800, `outer_direction: "y"`, `spacing_type: "exact"`, R 40 (= รัศมี catalog) → ชั้นนอกวิ่งแนว y ขาขออยู่ที่ y ±839 ปลายขอ z 250, เหล็ก 6/10 เส้นต่อชั้น (exact 175 วางจากต้นเส้น เศษไปอยู่ปลาย), shape 21 ทุกเส้นทั้ง 4 ชั้น, cover ต่ำสุด 50 ทุกชั้น, apply 1.8 s; preview เตือนส่วนโค้งชนเหล็กริมชั้นใน (7.7 mm < d 22 เมื่อ R 40; 15.3 เมื่อ R 60); คานแนวนอน (กล่องตั้งฉากแกน) ถูกรับเป็น father ได้ (tool ไม่ตรวจว่าเป็นฐานราก)
+- ทดสอบเพิ่มรอบ 3 (ส่วน D): ปฏิเสธถูกต้องทุกกรณี: C3 ขนาด + profile, ขนาดกับเหล็ก SS400, ให้แค่ size_x; C1 ฐานที่หมุน 30°, cover 380 บนฐานลึก 800 (ขอทุกชั้นยาว ≤ 0), outer_direction z; C2 กับชิ้นเหล็ก, sides กับ local. พบ: (1) C1 **ไม่ตรวจวัสดุ** preview รับกล่องเหล็ก SS400 ได้ (`tekla_create_rebar` เดิมก็ไม่ตรวจ); (2) cover 350 บนฐาน 800 กับ R 40 ผ่าน (ขอยาว 16-38 mm) เพราะตรวจแค่ขอยาว > 0; (3) set ที่มี `end_cover` 70 แล้วตั้ง local start 43 / end 44 ที่ชิ้น ปลายเหล็กยังอยู่ที่ ±430 (end_cover ชนะ) และ `tekla_check_rebar` ไม่พบปัญหา
+- แก้ตามที่ผู้ใช้สั่ง (2026-12-03): C1 ปฏิเสธชิ้นที่ไม่ใช่คอนกรีต (`TeklaQuery.IsConcrete` ใช้ร่วมกับ C2/C3); เพิ่ม `min_hook_length_mm` (ไม่บังคับ ไม่มีค่าเริ่มต้น) ให้ preview เตือนแนวที่ขาขอสั้นกว่าค่านี้. 209 unit tests; `phase19-extra.ps1` ผ่าน (กล่องเหล็ก SS400 ถูกปฏิเสธ, cover 350 + R 40 + min 100 → เตือน 4 แนว ขอ 38/16 mm) และ `phase19.ps1 -Apply` ผ่านอีกครั้ง
+- ทดสอบเพิ่มรอบ 4 (ส่วน E): C1 ส่ง name `DB20` + class 5 → เตือนเรื่องตัวเลขในชื่อ และอ่านกลับได้ครบ 4 set; C2 กับ 2 ชิ้น (ชิ้นหนึ่งไม่มีเหล็ก) + GUID ซ้ำ → นับครั้งเดียว อ่านกลับ global top/bottom 50 ได้ทั้งสองชิ้น จำนวนเหล็กไม่เปลี่ยน (top/bottom 50 = cover ของ leg face); เปลี่ยนเป็น local front 40 → ค่า top/bottom 50 เดิมยังอยู่และใช้ต่อใน local (local ก็มี top/bottom) preview แสดงค่าเดิมใน `from`; ปฏิเสธถูก: รายการปนเหล็ก, GUID ที่ไม่มี (C1, C2), C1 ใน batch; C3 ใน batch preview ได้ (400*700)
+- ทดสอบ C4 กับ settings.json จริง (`tests\integration\phase19-c4.ps1`, ผู้ใช้สั่ง "ทดสอบต่อ" 2026-12-03): สคริปต์สร้าง `%LOCALAPPDATA%\TeklaMcp\settings.json` = `{"rebarNameByGradePrefix": {"SD": "DB", "SR": "RB"}}` เฉพาะเมื่อยังไม่มีไฟล์ (ไม่มีอยู่ก่อน) แล้วลบทิ้งใน `finally` (ลบแล้ว); server ที่เริ่มหลังสร้างไฟล์: `tekla_create_rebar` SD40 ไม่ส่ง name → preview name `DB`, ส่ง `MINE` → คง `MINE`, ส่ง `""` → ว่าง (ถือว่าผู้เรียกให้ชื่อแล้ว); `tekla_create_footing_rebar` ไม่ส่ง name → apply แล้วอ่านกลับ `DB` ครบ 4 set; ไม่ได้ทดสอบ SR → RB เพราะ rebar catalog ของ SE_Asia ไม่มีเกรด SR (unit test เท่านั้น)
+
 ### 11.3 สิ่งที่ผู้ใช้ต้องตัดสินใจก่อนเริ่ม
 1. อนุมัติแผนนี้และลำดับ phase
 2. โมเดลทดสอบ: `Rebar-from-MCP` เป็นสำเนาที่ให้ apply ได้ไหม (SSMC_Tekla อ่านอย่างเดียว) และ T2 ต้องมีโมเดลสำเนาที่ยังไม่มีไฟล์ template

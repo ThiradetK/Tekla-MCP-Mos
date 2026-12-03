@@ -1,0 +1,124 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using TeklaMcp.Core;
+using TSM = Tekla.Structures.Model;
+using W = TeklaMcp.Tekla.TeklaWrite;
+
+namespace TeklaMcp.Tekla
+{
+    /// <summary>C1 (Phase 19): footing U bars = 4 rebar sets (CreateSet) + 8 end detail modifiers (CreateModifier). Geometry in Core/FootingRebar.</summary>
+    internal sealed partial class TeklaRebar
+    {
+        public JObject CreateFooting(TSM.Model m, JObject p, bool apply)
+        {
+            var father = W.Part(m, (string)p["father_part_guid"], "father_part_guid");
+            if (!_query.IsConcrete(father.Material.MaterialString)) throw W.Invalid("father_part_guid must be a concrete part (material " + father.Material.MaterialString + ").");
+            var cat = Catalog((string)p["grade"], (string)p["size"], (string)p["usage"]);
+            double d = (double)cat["actual_diameter_mm"], catR = (double)cat["bend_radius_mm"];
+            double c = (double?)p["cover_mm"] is double cv && cv >= 0 ? cv : throw W.Invalid("cover_mm is required (mm, 0 or more).");
+            double radius = Pos(p, "hook_radius_mm", "params"), inset = Pos(p, "modifier_inset_mm", "params"), spacing = Pos(p, "spacing_mm", "params");
+            string spacingType = Choice((string)p["spacing_type"] ?? "target", "spacing_type", "exact", "target");
+            string dir = Choice((string)p["outer_direction"], "outer_direction", "x", "y");
+
+            var sf = SolidFaces(father.GetSolid());
+            // shortcut: axis-aligned boxes only (footings as modelled in Rebar-from-MCP); rotated or stepped footings need their own contours.
+            if (sf.faces.Count != 6 || sf.holes.Any(h => h.Count > 0) || sf.normals.Any(n => n.Count(v => Math.Abs(v) > 0.9999) != 1))
+                throw W.Invalid("father_part_guid must be a box-shaped part with faces square to the global axes (found " + sf.faces.Count + " faces).");
+            var v = sf.faces.SelectMany(f => f).ToList();
+            var box = new FootingRebar.Box { X0 = v.Min(q => q[0]), X1 = v.Max(q => q[0]), Y0 = v.Min(q => q[1]), Y1 = v.Max(q => q[1]), Zb = v.Min(q => q[2]), Zt = v.Max(q => q[2]) };
+            List<FootingRebar.Layer> layers;
+            try { layers = FootingRebar.Plan(box, c, d, radius, dir, inset); } catch (ArgumentException e) { throw W.Invalid(e.Message); }
+
+            var warnings = new JArray(FootingRebar.Warnings(box, layers, c, d, radius));
+            if (p["min_hook_length_mm"] != null) foreach (var w in FootingRebar.ShortHooks(layers, Pos(p, "min_hook_length_mm", "params"))) warnings.Add(w);
+            if (Math.Abs(radius - catR) > 0.01)
+                warnings.Add("hook_radius_mm " + radius + " differs from the catalog bend radius " + catR + " mm (" + cat["usage"] + " row of " + cat["grade"] + " " + cat["size"] +
+                             "). Spike S18: hooks on both ends with another radius give shape 99 (no DIM_A/B/C in schedules); the catalog radius gives shape 21.");
+            var steps = new List<(FootingRebar.Layer layer, JObject set, JObject[] mods)>();
+            foreach (var l in layers)
+            {
+                var sp = new JObject
+                {
+                    ["father_part_guid"] = W.Guid(father), ["grade"] = p["grade"], ["size"] = p["size"], ["usage"] = p["usage"], ["name"] = p["name"], ["class"] = p["class"],
+                    ["leg_faces"] = new JArray(new JObject { ["contour_mm"] = FootingRebar.P(l.Contour), ["cover_mm"] = l.Cover }),
+                    ["guidelines"] = new JArray(new JObject
+                    {
+                        ["curve_mm"] = FootingRebar.P(l.Guideline), ["start_offset_mm"] = 0, ["end_offset_mm"] = 0,
+                        ["zones"] = new JArray(new JObject { ["spacing_mm"] = spacing, ["spacing_type"] = spacingType, ["length"] = 100, ["length_type"] = "relative" })
+                    }),
+                    ["_required_cover_mm"] = c
+                };
+                var hook = new JObject { ["shape"] = "custom_hook", ["angle_deg"] = 90, ["radius_mm"] = radius, ["length_mm"] = Math.Round(l.HookLength, 3) };
+                var mods = l.Modifiers.Select(cu => new JObject { ["curve_mm"] = FootingRebar.P(cu), ["hook"] = hook.DeepClone(), ["_required_cover_mm"] = c }).ToArray();
+                steps.Add((l, sp, mods));
+            }
+
+            var rows = new JArray();
+            foreach (var (l, sp, mods) in steps)
+            {
+                var pv = CreateSet(m, sp, false);
+                foreach (var w in (JArray)pv["warnings"]) if (!warnings.Any(x => (string)x == (string)w)) warnings.Add(w);
+                rows.Add(new JObject
+                {
+                    ["layer"] = l.Name, ["bar_direction"] = l.Direction, ["cover_mm"] = l.Cover, ["centre_z_mm"] = Math.Round(l.CentreZ, 1), ["hook_length_mm"] = Math.Round(l.HookLength, 1),
+                    ["leg_faces"] = pv["leg_faces"], ["guidelines"] = pv["guidelines"], ["spacing_prediction"] = pv["spacing_prediction"],
+                    ["end_detail_modifiers"] = new JArray(mods.Select(x => new JObject { ["curve_mm"] = x["curve_mm"], ["hook"] = x["hook"] }))
+                });
+            }
+            var planned = new JObject
+            {
+                ["type"] = "footing U bars (4 RebarSet + 8 RebarEndDetailModifier)", ["father_part_guid"] = W.Guid(father),
+                ["part_box_mm"] = new JObject { ["x"] = new JArray(box.X0, box.X1), ["y"] = new JArray(box.Y0, box.Y1), ["z"] = new JArray(box.Zb, box.Zt) },
+                ["grade"] = cat["grade"], ["size"] = cat["size"], ["actual_diameter_mm"] = d, ["set_bend_radius_mm"] = catR, ["hook_radius_mm"] = radius,
+                ["cover_mm"] = c, ["outer_direction"] = dir, ["modifier_inset_mm"] = inset, ["layers"] = rows,
+                ["method"] = "Outer layer cover c, inner c + d. Leg face on the bottom/top surface; contour along the bars = surface ± (c + d/2), across = the full part. Guideline from surface + (c + d/2) " +
+                             "to surface − (c + d/2), offsets 0. custom_hook +90° with radius R at both ends; modifier lines on the surface plane, modifier_inset_mm from the bar ends. Hook length bottom = (Zt − c) − (z + R + d/2), " +
+                             "top = (z − R − d/2) − (Zb + c), z = layer centre, d = actual diameter. After apply every bar is checked for cover ≥ c."
+            };
+            string what = "footing U bars " + cat["grade"] + " " + cat["size"] + " (4 rebar sets, 8 end detail modifiers)";
+            if (!apply)
+            {
+                var pv = W.Preview("Create " + what + " in part " + W.Guid(father) + ".", planned);
+                foreach (var w in warnings) ((JArray)pv["warnings"]).Add(w);
+                return pv;
+            }
+
+            var created = new JArray(); var objects = new JArray(); var mism = new JArray(); string stopped = null;
+            foreach (var (l, sp, mods) in steps)
+            {
+                string at = l.Name;
+                try
+                {
+                    var r = CreateSet(m, sp, true);
+                    string guid = (string)r["affected"][0]; created.Add(guid);
+                    var row = (JObject)r["objects"][0]; row["layer"] = l.Name; objects.Add(row);
+                    foreach (var x in (JArray)r["verification"]["mismatches"]) mism.Add(l.Name + " set: " + x);
+                    for (int i = 0; i < mods.Length; i++)
+                    {
+                        at = l.Name + " modifier " + (i + 1);
+                        mods[i]["rebar_set_guid"] = guid;
+                        var rm = CreateModifier(m, mods[i], true, "end_detail");
+                        created.Add(rm["affected"][0]);
+                        var mrow = (JObject)rm["objects"][0]; mrow["layer"] = l.Name; objects.Add(mrow);
+                        foreach (var x in (JArray)rm["verification"]["mismatches"]) mism.Add(at + ": " + x);
+                    }
+                }
+                catch (Exception e) when (!(e is OutOfMemoryException))
+                {
+                    stopped = at + ": " + e.Message;
+                    mism.Add("stopped at " + stopped + ". Objects created before this step stay in the model (listed in affected).");
+                    break;
+                }
+            }
+            return new JObject
+            {
+                ["summary"] = (stopped == null ? "Created " + what + "." : "STOPPED at " + stopped + "; " + created.Count + " object(s) were created.") +
+                              (mism.Count == 0 ? " Read-back matches the request." : " READ-BACK MISMATCH: " + mism.Count + " issue(s)."),
+                ["applied"] = true, ["affected"] = created, ["objects"] = objects, ["warnings"] = warnings,
+                ["verification"] = new JObject { ["ok"] = mism.Count == 0, ["mismatches"] = mism }
+            };
+        }
+    }
+}

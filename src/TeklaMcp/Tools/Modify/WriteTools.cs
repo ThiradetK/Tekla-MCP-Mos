@@ -210,7 +210,7 @@ namespace TeklaMcp.Tools.Modify
             return p;
         }
 
-        public static IEnumerable<ITool> Create(TeklaWorker w)
+        public static IEnumerable<ITool> Create(TeklaWorker w, Settings settings = null)
         {
             yield return new WorkerWriteTool(w, "tekla_create_beam", "Create beam",
                 "Create a beam between two points.", ToolLevel.Write,
@@ -218,9 +218,15 @@ namespace TeklaMcp.Tools.Modify
                 new[] { "start_mm", "end_mm", "profile", "material" }, "create_beam");
 
             yield return new WorkerWriteTool(w, "tekla_create_column", "Create column",
-                "Create a column from a base point up to a top point (or base + height_mm along global Z).", ToolLevel.Write,
-                PartProps(new JObject { ["base_mm"] = Pt("Base point"), ["top_mm"] = Pt("Top point"), ["height_mm"] = S.Number("Height along +Z, mm (used when top_mm is not given).", 1) }, offsets: true),
-                new[] { "base_mm", "profile", "material" }, "create_column");
+                "Create a column from a base point up to a top point (or base + height_mm along global Z). Give profile, or for a vertical rectangular concrete column " +
+                "size_x_mm + size_y_mm (sizes along global X and Y, centred on the base point; the tool sets profile and position and checks the solid).", ToolLevel.Write,
+                PartProps(new JObject
+                {
+                    ["base_mm"] = Pt("Base point"), ["top_mm"] = Pt("Top point"), ["height_mm"] = S.Number("Height along +Z, mm (used when top_mm is not given).", 1),
+                    ["size_x_mm"] = S.Number("Concrete column size along global X, mm (with size_y_mm, instead of profile and position).", 1),
+                    ["size_y_mm"] = S.Number("Concrete column size along global Y, mm (with size_x_mm).", 1)
+                }, offsets: true),
+                new[] { "base_mm", "material" }, "create_column");
 
             yield return new WorkerWriteTool(w, "tekla_create_plate", "Create contour plate",
                 "Create a contour plate from 3+ corner points (contour_mm, or contour_points with corner chamfers); profile gives the thickness (e.g. \"PL20\").", ToolLevel.Write,
@@ -295,7 +301,7 @@ namespace TeklaMcp.Tools.Modify
                     ["father_part_guid"] = S.String("Concrete part GUID that holds the rebar."),
                     ["points_mm"] = S.Array(S.Array(S.Number("mm"), "[x, y, z]"), "single/group: bar shape points (2-99), global mm."),
                     ["grade"] = S.String("Rebar grade, e.g. \"SD40\"."), ["size"] = S.String("Rebar size, e.g. \"16\"."),
-                    ["name"] = S.String("Rebar name."), ["class"] = S.Integer("Class number.", 0),
+                    ["name"] = S.String("Rebar name. Default: from settings.json rebarNameByGradePrefix (the user's grade prefix → name map), else empty. A name with digits gets a warning."), ["class"] = S.Integer("Class number.", 0),
                     ["usage"] = S.String("Catalog row for the bend radius: tie_stirrup (default) or main (e.g. SD40 20: R 40 / R 240).", new[] { "tie_stirrup", "main" }),
                     ["start_mm"] = Pt("group: distribution start point"), ["end_mm"] = Pt("group: distribution end point"),
                     ["spacing_mm"] = S.Number("group: spacing, mm.", 1),
@@ -309,7 +315,30 @@ namespace TeklaMcp.Tools.Modify
                     ["from_plane_offset_mm"] = S.Number("single/group: from-plane offset, mm."),
                     ["numbering_series"] = Series("single/group: numbering series."), ["uda"] = Uda()
                 },
-                new[] { "father_part_guid", "grade", "size" }, "create_rebar");
+                new[] { "father_part_guid", "grade", "size" }, "create_rebar", a => RebarNames.Apply(a, settings?.RebarNameByGradePrefix));
+
+            yield return new WorkerWriteTool(w, "tekla_create_footing_rebar", "Create footing U bars",
+                "Create U bars in a box-shaped concrete footing (faces square to the global axes): bottom and top mats, 2 layers each = 4 rebar sets + 8 end detail modifiers (custom_hook +90° at both bar ends). " +
+                "Outer layer cover = cover_mm, inner layer = cover_mm + d (actual diameter); outer_direction gives the bar direction of the outer layers. " +
+                "Leg face on the bottom/top surface, contour along the bars = surface ± (c + d/2), across = the full part; guideline from surface + (c + d/2) to surface − (c + d/2), offsets 0. " +
+                "Hook lengths: bottom = (Zt − c) − (z + R + d/2), top = (z − R − d/2) − (Zb + c), z = layer centre. The preview lists the expected clashes (top and bottom legs in the same lines, bends on edge bars). " +
+                "Cover, R, spacing, modifier inset and outer direction come only from the caller. Apply stops at the first failed step and lists what was created; every bar is checked for cover ≥ cover_mm.",
+                ToolLevel.Write, new JObject
+                {
+                    ["father_part_guid"] = S.String("Concrete footing GUID (box-shaped, faces square to the global axes; other materials are refused)."),
+                    ["grade"] = S.String("Rebar grade, e.g. \"SD40\"."), ["size"] = S.String("Rebar size, e.g. \"20\"."),
+                    ["usage"] = S.String("Catalog row for the set bend radius: tie_stirrup (default) or main.", new[] { "tie_stirrup", "main" }),
+                    ["cover_mm"] = S.Number("Cover c, mm (outer layers c, inner layers c + d; hook leg ends c).", 0),
+                    ["outer_direction"] = S.String("Bar direction of the outer layers (bottom and top).", new[] { "x", "y" }),
+                    ["spacing_mm"] = S.Number("Bar spacing, mm.", 1),
+                    ["spacing_type"] = S.String("Default target (Tekla: n = ceil(L/s − 0.1)).", new[] { "target", "exact" }),
+                    ["hook_radius_mm"] = S.Number("Hook bend radius R, mm. The catalog radius gives shape 21; another radius gives shape 99 (spike S18).", 0.1),
+                    ["modifier_inset_mm"] = S.Number("Distance of each end detail modifier line from the bar end, mm (on the surface plane).", 0.1),
+                    ["min_hook_length_mm"] = S.Number("Optional: preview warns when a layer's hook leg (straight part after the bend) is shorter than this, mm. No default (the value comes from the caller's standard).", 0.1),
+                    ["name"] = S.String("Rebar name. Default: from settings.json rebarNameByGradePrefix, else empty."), ["class"] = S.Integer("Class number.", 0)
+                },
+                new[] { "father_part_guid", "grade", "size", "cover_mm", "outer_direction", "spacing_mm", "hook_radius_mm", "modifier_inset_mm" }, "create_footing_rebar",
+                a => RebarNames.Apply(a, settings?.RebarNameByGradePrefix));
 
             yield return new WorkerWriteTool(w, "tekla_create_rebar_mesh", "Create rebar mesh",
                 "Create a reinforcement mesh in a concrete part. catalog_name = a mesh from the mesh catalog (tekla_list_catalog kind=mesh; grade, sizes and spacings come from it), " +
@@ -534,6 +563,20 @@ namespace TeklaMcp.Tools.Modify
                 "Change the model's project information (Project properties) and its user-defined attributes. The preview shows from -> to.", ToolLevel.Write,
                 new JObject(TeklaText.ProjectFields.Select(n => new JProperty(n, S.String("Project " + n.Replace('_', ' ') + ".")))) { ["uda"] = Uda() },
                 new string[0], "set_project_info");
+
+            yield return new WorkerWriteTool(w, "tekla_set_rebar_set_covers", "Set concrete covers for rebar sets",
+                "Set the part UDAs of Tekla's \"Concrete covers for rebar sets\" (__CovThick*). Rebar sets of these parts update at once: leg faces with offset type " +
+                "from_concrete_cover take the covers, and bar ends follow them for every offset type. global: top, bottom, sides (sides = every vertical face); " +
+                "local (part axes): top, bottom, front, back, start, end. Values come from the caller; fields not given stay as they are. Concrete parts only.", ToolLevel.Write,
+                new JObject
+                {
+                    ["part_guids"] = Guids("Concrete parts (max " + TeklaWrite.MaxObjects + ")."),
+                    ["coordinate_system"] = S.String("Cover coordinate system.", new[] { "global", "local" }),
+                    ["top_mm"] = S.Number("Top cover, mm."), ["bottom_mm"] = S.Number("Bottom cover, mm."),
+                    ["sides_mm"] = S.Number("Side cover, mm (global only)."),
+                    ["front_mm"] = S.Number("Front cover, mm (local only)."), ["back_mm"] = S.Number("Back cover, mm (local only)."),
+                    ["start_mm"] = S.Number("Start-end cover, mm (local only)."), ["end_mm"] = S.Number("End cover, mm (local only).")
+                }, new[] { "part_guids", "coordinate_system" }, "set_rebar_set_covers");
 
             yield return new WorkerWriteTool(w, "tekla_delete_objects", "Delete objects",
                 "Delete objects by GUID (max " + TeklaWrite.MaxObjects + "). Bolts, welds, rebar and rebar sets (with their bars, modifiers and additions) attached to deleted parts or sets, and the child objects of deleted components, may be deleted too; the preview lists them. Bars generated by a set cannot be deleted alone.", ToolLevel.Destructive,

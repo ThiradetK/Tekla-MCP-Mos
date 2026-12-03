@@ -49,6 +49,7 @@ namespace TeklaMcp.Tekla
                     case "create_rebar_splitter": return _rebar.CreateModifier(m, p, apply, "splitter");
                     case "create_rebar_property_modifier": return _rebar.CreateModifier(m, p, apply, "property");
                     case "create_rebar_set_addition": return _rebar.CreateAddition(m, p, apply);
+                    case "create_footing_rebar": return _rebar.CreateFooting(m, p, apply);
                     case "create_grid": return CreateGrid(m, p, apply);
                     case "create_polybeam": return CreatePolybeam(m, p, apply);
                     case "create_rebar_mesh": return CreateMesh(m, p, apply);
@@ -60,6 +61,7 @@ namespace TeklaMcp.Tekla
                     case "create_rebar_splice": return CreateSplice(m, p, apply);
                     case "transform": return Transform(m, p, apply);
                     case "set_project_info": return SetProjectInfo(m, p, apply);
+                    case "set_rebar_set_covers": return SetRebarSetCovers(m, p, apply);
                     case "assemble": return Assemble(m, p, apply);
                     case "modify": return Modify(m, p, apply);
                     case "move": return MoveOrCopy(m, p, apply, copy: false);
@@ -80,6 +82,19 @@ namespace TeklaMcp.Tekla
                 ? new T3D.Point(start.X, start.Y, start.Z + Positive(p, "height_mm"))
                 : Point(p, column ? "top_mm" : "end_mm");
             if (Dist(start, end) < 1) throw Invalid((column ? "base and top" : "start and end") + " points must differ by at least 1 mm.");
+            double sx = 0, sy = 0;
+            if (column && (p["size_x_mm"] != null || p["size_y_mm"] != null))
+            {
+                sx = Positive(p, "size_x_mm"); sy = Positive(p, "size_y_mm");
+                if (p["profile"] != null || p["position"] != null) throw Invalid("give size_x_mm/size_y_mm or profile/position, not both.");
+                if (Math.Abs(end.X - start.X) > 0.5 || Math.Abs(end.Y - start.Y) > 0.5 || end.Z <= start.Z) throw Invalid("size_x_mm/size_y_mm need a vertical column (top straight above base).");
+                if (!IsConcrete(Material((string)p["material"]))) throw Invalid("size_x_mm/size_y_mm are for concrete columns; give profile for other materials.");
+                p = (JObject)p.DeepClone();
+                // Measured by the user (skill tekla-rc-direct-modeling): "a*b" with middle/middle puts a along X and b along Y; checked on the solid after apply.
+                p["profile"] = sx.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + "*" + sy.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+                p["position"] = new JObject { ["plane"] = "middle", ["depth"] = "middle" };
+            }
+            else if (p["profile"] == null) throw Invalid("profile is required" + (column ? " (or size_x_mm + size_y_mm for a concrete column)." : "."));
             var attrs = PartAttributes(m, p, create: true, offsetsAllowed: true);
             var planned = PlannedPart(attrs);
             planned["type"] = column ? "Beam (COLUMN)" : "Beam";
@@ -92,7 +107,17 @@ namespace TeklaMcp.Tekla
             b.StartPoint = start; b.EndPoint = end;
             ApplyPartAttributes(b, attrs);
             if (!b.Insert()) throw new TeklaException("insert_failed", "Tekla refused to insert the " + (column ? "column." : "beam."));
-            return Created(m, b, planned, "Created " + what + ".");
+            if (sx == 0) return Created(m, b, planned, "Created " + what + ".");
+            planned["size_x_mm"] = sx; planned["size_y_mm"] = sy;
+            return Created(m, b, planned, "Created " + what + ".", (row, mism) =>
+            {
+                var sol = b.GetSolid();
+                double gx = sol.MaximumPoint.X - sol.MinimumPoint.X, gy = sol.MaximumPoint.Y - sol.MinimumPoint.Y;
+                double cx = (sol.MaximumPoint.X + sol.MinimumPoint.X) / 2, cy = (sol.MaximumPoint.Y + sol.MinimumPoint.Y) / 2;
+                row["solid_size_mm"] = new JArray(Math.Round(gx, 1), Math.Round(gy, 1), Math.Round(sol.MaximumPoint.Z - sol.MinimumPoint.Z, 1));
+                if (Math.Abs(gx - sx) > Tol || Math.Abs(gy - sy) > Tol) mism.Add("solid size x/y read back " + Math.Round(gx, 1) + " x " + Math.Round(gy, 1) + ", expected " + sx + " x " + sy);
+                if (Math.Abs(cx - start.X) > Tol || Math.Abs(cy - start.Y) > Tol) mism.Add("solid centre read back (" + Math.Round(cx, 1) + ", " + Math.Round(cy, 1) + "), expected the base point");
+            });
         }
 
         private JObject CreatePlate(TSM.Model m, JObject p, bool apply)

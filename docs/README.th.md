@@ -94,6 +94,7 @@
 | `confirmTokenMinutes` | อายุของ `confirm_token` (นาที) |
 | `exportDir` | โฟลเดอร์เริ่มต้นของไฟล์ที่ export (ไม่เขียนทับไฟล์เดิม) ยกเว้น `tekla_run_report` ที่เริ่มต้นที่โฟลเดอร์ `Reports` ของโมเดล |
 | `allowedExportDirs` | โฟลเดอร์อื่นที่อนุญาตให้ `output_dir` ใช้ได้ รวมโฟลเดอร์ย่อย (ต้องเป็น path เต็ม) ค่าเริ่มต้นคือไม่มี ส่วน `exportDir` ใช้ได้เสมอ |
+| `rebarNameByGradePrefix` | ชื่อเหล็กเริ่มต้นตามคำนำหน้าเกรด เมื่อ `tekla_create_rebar` หรือ `tekla_create_footing_rebar` ไม่ได้ส่ง `name` (คำนำหน้าที่ยาวที่สุดชนะ ไม่สนตัวพิมพ์) ค่าเริ่มต้นคือว่าง ตัวอย่างข้างบนเป็นค่าของผู้ใช้ ไม่ใช่ค่าในโปรแกรม ชื่อที่มีตัวเลข (เช่น `DB12`) จะได้คำเตือนใน preview |
 
 ถ้าไฟล์ settings อ่านไม่ได้ (JSON เสีย) โปรแกรมจะเปิดแบบ read-only เพื่อความปลอดภัย
 
@@ -167,6 +168,9 @@ Settings → Apps → Installed apps → **Tekla MCP Server** → Uninstall
   - preview ทำนายจำนวนเหล็กของ zone `target` (zone เดียว 100 % relative, offset exact) และเตือนเมื่อระยะจริงมากกว่าที่สั่ง (Tekla เพิ่มช่องเมื่อเศษของ span/s ≥ 0.1) และเตือนเมื่อปลอกงอไม่ได้ (W < 2R + d)
   - `tekla_create_rebar_end_detail`: เตือนเมื่อ `custom_hook` ใช้รัศมีไม่ตรงกับ catalog (spike S18: ขอทั้งสองปลายรัศมีอื่นได้ shape 99 ตาราง A/B/C ว่าง; รัศมี = รัศมีของ set หรือ `hook_90_degrees` ได้ shape 21) และหลัง apply ถ้าเหล็กไม่เปลี่ยนเลย (เส้น curve ไม่ตัดเหล็ก) จะแจ้ง ok:false
   - รัศมีดัดใช้แถว tie/stirrup ของ catalog เป็นค่าเริ่มต้น (SD40 20: R 40) ใส่ `usage: "main"` ถ้าต้องการแถว main (R 240) ผลแสดงใน `bend_radius_usage`
+  - `tekla_create_footing_rebar`: เหล็ก U ของฐานราก (กล่องที่ผิวตั้งฉากแกน global) ชั้นล่างและชั้นบน ชั้นละ 2 แนว = rebar set 4 ชุด + end detail 8 ตัว (`custom_hook` +90° ทั้งสองปลาย) แนวนอก cover c แนวใน c + d `outer_direction` เลือกทิศของแนวนอก ส่วน cover, R, spacing, ระยะ modifier จากปลาย (`modifier_inset_mm`) ต้องส่งเอง ความยาวขอ ล่าง = (Zt − c) − (z + R + d/2) บน = (z − R − d/2) − (Zb + c) preview เตือนการชนที่คาดไว้ (ขาบนและล่างอยู่แนวเดียวกัน, ส่วนงอของแนวนอกชนเหล็กริมของแนวใน) apply หยุดที่ขั้นแรกที่ล้มและบอกของที่สร้างไปแล้ว และตรวจว่าเหล็กทุกเส้นมี cover ≥ c ชิ้นที่ไม่ใช่คอนกรีตถูกปฏิเสธ ถ้าส่ง `min_hook_length_mm` preview จะเตือนแนวที่ขาขอสั้นกว่าค่านั้น (ไม่มีค่าเริ่มต้น)
+  - `tekla_set_rebar_set_covers`: ตั้ง UDA ของ "Concrete covers for rebar sets" ของชิ้นคอนกรีต (`__CovThick*` จาก `objects_rebar_set.inp`) `global` ใช้ top/bottom/sides, `local` ใช้ top/bottom/front/back/start/end rebar set ของชิ้นปรับตามทันที (leg face แบบ from concrete cover ใช้ค่านี้ และปลายเหล็กตามค่านี้ทุกแบบ ตาม spike S19) ค่าที่ไม่ส่งจะคงเดิม ⚠️ Tekla ตัดเหล็กที่ศูนย์กลางใกล้ผิวกว่า cover + d/2 ทิ้ง (ทดสอบ: sides 55 บนฐานที่เหล็กริมห่างผิว 61 ทำให้ 9 → 7 เส้น) preview จึงเตือน และ apply รายงานจำนวนเหล็กก่อน/หลังของทุก set
+  - `tekla_create_column`: เสาคอนกรีตแนวดิ่งส่ง `size_x_mm` + `size_y_mm` แทน profile ได้ (ขนาดตามแกน X และ Y, ศูนย์กลางที่จุดฐาน) หลัง apply ตรวจขนาดและศูนย์กลางจาก solid
   - `tekla_list_catalog kind=rebar` และ `tekla_get_rebar_details` คืน `actual_diameter_mm` (SD40: 10→12, 12→14, 16→18, 20→22, 25→29, 28→32, 32→36) และ shape code ของเหล็ก (`shape_codes`, `shape_code`)
 
 ## Build จาก source

@@ -66,7 +66,12 @@ namespace TeklaMcp.Tekla
             if (p["uda"] is JArray uda) planned["uda"] = uda.DeepClone();
             if (group && spacingType == "target_space" && spacings.Count == 1) planned["bar_count_estimate"] = (int)Math.Floor(Dist(gs, ge) / spacings[0]) + 1;
             string what = (group ? "rebar group" + (planned["bar_count_estimate"] != null ? " (~" + planned["bar_count_estimate"] + " bars)" : "") : "single rebar") + " " + cat["grade"] + " " + cat["size"];
-            if (!apply) return Preview("Create " + what + " in part " + Guid(father) + ".", planned);
+            if (!apply)
+            {
+                var pv = Preview("Create " + what + " in part " + Guid(father) + ".", planned);
+                if (RebarNames.Warning((string)p["name"]) is string nameWarning) ((JArray)pv["warnings"]).Add(nameWarning);
+                return pv;
+            }
 
             var polygon = new TSM.Polygon();
             foreach (var pt in pts) polygon.Points.Add(pt);
