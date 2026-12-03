@@ -9,7 +9,7 @@ Run the automated items with Tekla open on the test model.
 |---|---|---|---|
 | A1 | Build, 60 unit tests, no Tekla/Trimble DLLs in output | `powershell -ExecutionPolicy Bypass -File build.ps1` | ✅ |
 | A2 | stdio smoke: handshake, tools/list, ping, `tekla_status`, invalid args, stdout carries JSON-RPC only | `build.ps1 -Smoke` | ✅ |
-| A3 | Installer builds | `build.ps1 -Installer` | ✅ `dist\TeklaMcp-Setup-0.3.1.exe` (2026-11-30) |
+| A3 | Installer builds | `build.ps1 -Installer` | ✅ `dist\TeklaMcp-Setup-0.4.0.exe` (2026-12-03) |
 | A4 | Phase 2 read tools: find/get/selection/report properties/assembly/grids/workplane/catalog/quantity/export/report | `tests\integration\phase2.ps1` | ✅ |
 | A5 | Phase 3 preview only: token refusals, catalog checks, previews of every write tool (model not changed) | `tests\integration\phase3.ps1` | ✅ |
 | A6 | Phase 3 apply: create/modify/move/copy/assembly/work plane/delete with read-back, cleanup leaves no `MCP_TEST*` | `tests\integration\phase3.ps1 -Apply` (**only with the model owner's permission**) | ✅ 2026-11-26 (run once, with permission) |
