@@ -18,7 +18,7 @@ namespace TeklaMcp.Tests
         public void Tools_HaveExpectedLevels()
         {
             var tools = DrawingTools.Create(null).ToList();
-            Assert.Equal(20, tools.Count);
+            Assert.Equal(22, tools.Count);
             string[] read = { "tekla_list_drawings", "tekla_get_drawing", "tekla_open_drawing", "tekla_get_drawing_objects", "tekla_check_drawing_marks" };
             string[] destructive = { "tekla_delete_drawings", "tekla_delete_drawing_objects", "tekla_modify_drawing_view" };
             Assert.All(tools, t =>

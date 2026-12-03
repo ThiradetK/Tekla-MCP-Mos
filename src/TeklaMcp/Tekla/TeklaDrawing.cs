@@ -113,6 +113,8 @@ namespace TeklaMcp.Tekla
                 case "drawing_objects_modify": return ModifyObjects(p, apply);
                 case "drawing_objects_delete": return DeleteObjects(p, apply);
                 case "drawing_arrange": return Arrange(p, apply);
+                case "drawing_template_deploy": return DeployTemplate(m, p, apply);
+                case "drawing_sequence_create": return SequenceDrawing(m, p, apply);
                 default: throw new TeklaException("unknown_action", "Unknown drawing action: " + action);
             }
         }
@@ -150,30 +152,42 @@ namespace TeklaMcp.Tekla
 
             int count = kind == "ga" ? 1 : parts.Count;
             string what = count + " " + kind + " drawing(s) (" + attributes + ")" + (kind == "ga" ? " '" + planned["name"] + "'" : "");
+            // T5: drawings of the same kind and mark that already exist (Tekla refuses some of these without a reason)
+            var dhP = Handler();
+            var existing = parts.ToDictionary(x => Guid(x), x => Existing(dhP, kind, x));
+            if (existing.Values.Any(l => l.Count > 0))
+                planned["existing_drawings"] = new JObject(existing.Where(kv => kv.Value.Count > 0).Select(kv => new JProperty(kv.Key, new JArray(kv.Value.Select(x => Row(x, null))))));
             var preview = Preview("Create " + what + ".", planned);
+            foreach (var kv in existing.Where(kv => kv.Value.Count > 0)) ((JArray)preview["warnings"]).Add(kv.Key + ": " + ExistingNote(kv.Value));
             if (count > 1 && (bool?)p["open"] == true) ((JArray)preview["warnings"]).Add("open applies to a single drawing only; it is ignored.");
             if (!apply) return preview;
 
             var dh = Handler();
             var before = new HashSet<string>(All(dh).Select(Id));
             var mism = new JArray();
-            var inserted = new List<TSD.Drawing>();
-            if (kind == "ga") inserted.Add(new TSD.GADrawing((string)planned["name"], attributes));
+            var inserted = new List<(TSD.Drawing d, string guid)>();
+            if (kind == "ga") inserted.Add((new TSD.GADrawing((string)planned["name"], attributes), null));
             else foreach (var part in parts)
             {
                 var asm = part.GetAssembly();
-                inserted.Add(kind == "assembly" ? new TSD.AssemblyDrawing(asm.Identifier, attributes)
+                inserted.Add((kind == "assembly" ? new TSD.AssemblyDrawing(asm.Identifier, attributes)
                            : kind == "single_part" ? (TSD.Drawing)new TSD.SinglePartDrawing(part.Identifier, attributes)
-                           : new TSD.CastUnitDrawing(asm.Identifier, attributes));
+                           : new TSD.CastUnitDrawing(asm.Identifier, attributes), Guid(part)));
             }
             int ok = 0;
-            foreach (var d in inserted)
+            foreach (var (d, pg) in inserted)
             {
-                if (!d.Insert()) { mism.Add("Tekla refused to create a drawing (check the attributes file name '" + attributes + "')"); continue; }
+                if (!d.Insert())
+                {
+                    var ex = pg != null && existing.TryGetValue(pg, out var l) ? l : new List<TSD.Drawing>();
+                    mism.Add("Tekla refused to create the drawing" + (pg != null ? " of " + pg : "") + " without giving a reason. " +
+                             (ex.Count > 0 ? "Possible cause (a guess): " + ExistingNote(ex) : "Check the attributes file name '" + attributes + "'."));
+                    continue;
+                }
                 ok++;
                 if (udas.Count > 0) { foreach (var u in udas) SetDrawingUda(d, u.name, u.type, u.value); if (!d.Modify()) mism.Add("Drawing.Modify (UDA) returned false"); d.CommitChanges(); }
             }
-            if (ok == 0) throw new TeklaException("insert_failed", "Tekla refused to create the drawing (check the attributes file name '" + attributes + "').");
+            if (ok == 0) throw new TeklaException("insert_failed", string.Join(" ", mism.Values<string>()));
             var created = All(dh).Where(x => !before.Contains(Id(x))).ToList();
             if (created.Count != ok) mism.Add("expected " + ok + " new drawing(s) in the drawing list, found " + created.Count);
             foreach (var c in created)
@@ -184,6 +198,42 @@ namespace TeklaMcp.Tekla
             if ((bool?)p["open"] == true && created.Count == 1) dh.SetActiveDrawing(created[0], true);
             var active = Active(dh);
             return Applied("Created " + created.Count + " " + kind + " drawing(s).", created.Select(Id), new JArray(created.Select(x => { var r = Row(x, active); if (udas.Count > 0) r["uda"] = new JObject(udas.Select(u => new JProperty(u.name, DrawingUda(x, u.name)))); return r; })), mism);
+        }
+
+        /// <summary>
+        /// Drawings of this kind whose mark is the part's position. The drawing mark has "prefix.serial" ("[A.1 - 1]") while
+        /// ASSEMBLY_POS reads "A1" (apply test 2026-12-03), so both forms are compared. Read on the part.
+        /// </summary>
+        private static List<TSD.Drawing> Existing(TSD.DrawingHandler dh, string kind, TSM.Part part)
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // a single-part drawing of a steel beam was marked "[A.3]" (the assembly position), so single parts also compare the assembly position
+            foreach (var k in kind == "single_part" ? new[] { "PART", "ASSEMBLY" } : new[] { "ASSEMBLY" })
+            {
+                string pos = "", prefix = ""; int serial = 0;
+                if (part.GetReportProperty(k + "_POS", ref pos) && !string.IsNullOrWhiteSpace(pos)) names.Add(pos.Trim());
+                if (part.GetReportProperty(k + "_PREFIX", ref prefix) && part.GetReportProperty(k + "_SERIAL_NUMBER", ref serial) && serial > 0) names.Add((prefix ?? "").Trim() + "." + serial);
+            }
+            if (names.Count == 0) return new List<TSD.Drawing>();
+            return All(dh).Where(d => Kind(d) == kind && names.Contains(MarkPosition(d.Mark))).ToList();
+        }
+
+        /// <summary>"[PF.13 - 1]" -> "PF.13" (position without the sheet number).</summary>
+        internal static string MarkPosition(string mark)
+        {
+            string s = (mark ?? "").Trim().TrimStart('[').TrimEnd(']').Trim();
+            int i = s.LastIndexOf(" - ", StringComparison.Ordinal);
+            return (i >= 0 ? s.Substring(0, i) : s).Trim();
+        }
+
+        internal static string ExistingNote(IEnumerable<TSD.Drawing> list) => ExistingNote(list.Select(d => (Id(d), d.UpToDateStatus.ToString())));
+
+        internal static string ExistingNote(IEnumerable<(string id, string status)> list)
+        {
+            var l = list.ToList();
+            bool cloned = l.Any(x => x.status.StartsWith("DrawingWasCloned", StringComparison.Ordinal));
+            return "a drawing of the same kind and mark already exists (" + string.Join(", ", l.Select(x => x.id + " " + x.status)) + ")" +
+                   (cloned ? "; it was cloned" : "") + ". In tests (2026-12-03) Tekla refused a second cast unit, assembly and single-part drawing of the same object while the first one existed; it gives no reason, so this is not certain.";
         }
 
         private static List<(string name, string type, string value)> Udas(JArray list)

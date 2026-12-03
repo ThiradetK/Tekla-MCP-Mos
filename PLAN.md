@@ -391,3 +391,109 @@ Flow 2 ขั้น:
 - tool เขียนโมเดลใหม่ทุกตัวใช้ใน `tekla_batch_execute` ได้ ตัวที่สร้างวัตถุใหม่ต้องอยู่ใน `CreatingTools` เพื่อให้อ้าง `{{stepN.guid}}` ได้
 - cover, hook, spacing และ lap รับจากผู้เรียกเท่านั้น ไม่ฝังค่ามาตรฐานในโค้ด
 - E1–E5 ไม่ทำจนกว่าผู้ใช้สั่ง
+
+## 11. รอบสี่ (Phase 17–20): ร่าง ยังไม่อนุมัติ (2026-12-03)
+
+เป้าหมายจากผู้ใช้: ย้ายสิ่งที่คำนวณได้แน่นอน ตรวจซ้ำได้ หรือเป็นทางแก้ข้อจำกัดของ Tekla/API ออกจาก skill `tekla-rc-direct-modeling` มาไว้ใน MCP ส่วนการตัดสินใจทางวิศวกรรม (ตาราง cover และรัศมีดัดตาม วสท. และนโยบายถาม-ยืนยัน) ยังอยู่ใน skill
+
+ตรวจจากเอกสาร API ที่มากับ NuGet 2026.0.3 (`Tekla.Structures.Model.xml`, `Drawing.xml`, `Catalogs.xml`), ไฟล์ของ environment และโค้ดปัจจุบัน ยังไม่ได้รันอะไรใน Tekla สัญลักษณ์ใช้แบบเดียวกับ §10
+
+### 11.1 ผลตรวจ API และโค้ด
+
+**หมวด T: drawing template `REBAR_sequence`**
+- ✅ T1: ไฟล์ใน SSMC_Tekla มีครบ 63 ไฟล์ใน `attributes` และ 1 ไฟล์ใน `templates` ใน `Rebar-from-MCP` มี 62 ไฟล์ที่เทียบได้ และตรงกับต้นฉบับทุกไบต์
+- ✅ T2: งานนี้คัดลอกไฟล์อย่างเดียว ไม่ต้องใช้ Tekla API
+- ⚠️ T2: ข้อจำกัดของไฟล์
+  - `standard.cud`, `standard.vi` และ `standard.cud.more` ชนชื่อกับไฟล์ที่โมเดลมักมีอยู่แล้ว กติกาห้ามเขียนทับจะทำให้ข้ามไฟล์เหล่านี้ และ drawing จะไม่ใช้ layout `REBAR_sequence`
+  - `PaperSizesForDrawings.dat` และ `MOS.PdfPrintOptions.xml` มีผลกับทุก drawing ของโมเดล
+- ⚠️ T2: layout เรียก template ของ environment
+  - `drawing_title_cu` และ `company_info` มีใน SE_Asia
+  - `company_logo` และ `rebar_schedule` มีแค่ใน environment อื่น
+  - `rebar_bending_shape_codes` ไม่พบในเครื่องนี้
+  - `.lay` เป็นไฟล์ binary จึงบอกไม่ได้แน่ชัดว่า layout ไหนใช้ template ไหน
+- ❌🧪 T3: `View.ViewAttributes` มีแค่ `LoadAttributes(name)` และ property ทั่วไป ไม่มี property ของ view filter หรือ object level settings
+  - `step_N.vi` อ้างไฟล์อื่นตามชื่อ: `vfilter.in_file "step_N"` และ `Classifiers.aInFile "Step-N"`
+  - `step_1.vi` อ้างแค่ช่องว่าง filter ของ step 1 จึงอยู่แค่ใน `step_1.vi.filter`
+  - ผู้ใช้ทดลองแล้วว่า API โหลดแค่ไฟล์ `.vi` (เพื่อยืนยันว่าตรงกับ API นี้จริง ต้องทำ spike S17)
+- ✅ T3 spike S17 (`Probe24`, 2026-12-03, โมเดล `Rebar-from-MCP`, F1 มี rebar set ลำดับ 1 = 2 set และลำดับ 2 = 2 set; วัดจำนวนเหล็กใน view และสีเส้นจาก `VisibleLines.TrueColor`; drawing ทดสอบถูกลบทุกครั้ง):
+  - A1 `CreateFrontView(..., new ViewAttributes("step_1"))`: **ไม่โหลด filter และสี** (เห็น 4 set สีน้ำเงินทั้งหมด ต้องเป็น 2 set สีแดง)
+  - A2 `view.Attributes.LoadAttributes("step_N")` + `view.Modify()` กับ view ที่มีอยู่: **โหลดทั้ง filter และสี** (step_1 → 2 set สีแดง; step_2 → 4 set: แดง 2 น้ำเงิน 2) และคงอยู่หลัง close(save) + เปิดใหม่
+  - B: `.cud` ที่ `dv.aCreate3dViewAttrib "step_1"` → 3D view มี 2 set สีแดง (ใช้ได้) ส่วน `standard.cud` ของ template ให้แค่ 3D view (step_6) และ Tekla รายงาน `Incorrect aDrawingViews string ... converting it` ใน `DrawingAttributesConverter_ErrorLog.txt` แล้วเขียน `new_standard*` เอง ไฟล์ `new_standard*` ใน SSMC_Tekla จึงเป็นไฟล์ที่ Tekla สร้าง ไม่ต้องเก็บใน repo และ view ของ step 1–6 ใน `aDrawingViews` ไม่ถูกสร้าง
+  - D: `ReinforcementBase.Attributes.LoadAttributes("Rebar-Red")` + `Modify` ต่อชิ้น: false ทั้ง 6 ชิ้น (`ReinforcementSetGroup`)
+  - สรุป: T3 ทำด้วย API ได้ (สร้าง view แล้ว `LoadAttributes` + `Modify`) ไม่ต้องใช้ macro (วิธี C) สาเหตุที่สีแดงไม่ขึ้นคือวิธีสร้าง view ด้วย `ViewAttributes(name)`
+- 🧪 T4: ใช้วิธี A2 สร้าง view ทีละ step เอง ส่วน section view และมิติใช้ API เดิมของ Phase 14 ได้
+- ✅ T5: `DrawingUpToDateStatus` มี `DrawingWasCloned`, `DrawingWasClonedFromCloud` และสถานะอื่นอีก 13 ค่า ตรวจแบบเดิมของ mark เดียวกันก่อนสร้างได้ แต่ Tekla ไม่บอกเหตุผลเมื่อปฏิเสธ จึงทำได้แค่**เดาสาเหตุจากสถานะ** และต้องเขียนในผลลัพธ์ว่าเป็นการเดา
+- ⚠️ T4: เรื่องสีแดง (ข้อ 4 ของคำขอแรก): หมายเลขสีและไฟล์ตรงกัน และ `used_custom_colors.clr` มีขนาด 0 ไบต์ทั้งสองโมเดล สาเหตุที่น่าจะเป็นคือไม่ได้โหลด object level settings (T3) ยังไม่ได้พิสูจน์
+
+**หมวด A: ความถูกต้องของการตรวจ**
+- ✅ A1: พบสาเหตุในโค้ด
+  - `create_rebar` วัด cover ด้วย `RebarMath.Cover` ซึ่งใช้ `PlaneDistance` แบบ `Math.Abs` กับระนาบของ leg face ไม่ใช่ผิวของชิ้น จึงไม่รู้ว่าเหล็กอยู่ด้านในหรือนอก
+  - `tekla_check_rebar` มี `CoverToFaces` ที่วัดแบบมีเครื่องหมายเทียบผิวของ solid และเช็กจุดในชิ้นด้วย `Inside` อยู่แล้ว ให้ใช้ตัวนี้ใน verification แทน
+- ✅ A2: `RebarItem.ActualDiameter` และ `NominalDiameter` มีใน catalog และ `RebarGeometry.Diameter` มีต่อเส้น ส่วน shape code ใช้ report property `SHAPE` ที่ Phase 15 อ่านอยู่แล้ว (`RebarGeometry.Shape` ต้องตรวจว่าเป็นค่าเดียวกันไหม)
+
+**หมวด B: preview ที่บอกผลจริง**
+- 🧪 B1: `RebarSpacing.SpacingType.TARGET` และ `TargetSpace` มีใน API แต่สูตรปัดของ Tekla (ตัวอย่างจากผู้ใช้: 878/175 → 5 ช่อง, 1378/175 → 8 ช่อง) ต้องวัดหลายกรณีก่อน เช่นค่าครึ่งพอดี และ start/end offset
+- 🧪 B2: ระยะ 25 mm จากผิวเป็นค่าเริ่มต้นของ Tekla ที่ spike S9 พบแล้ว ต้องวัดว่าสูตร `ผิว − (c + d_actual/2)` ให้ cover ปลายเส้นตรงทุกขนาด
+- ✅ B3: คำนวณจากค่าที่รู้ได้ (`BendingRadius` ของ set และ `ActualDiameter`) ไม่ต้องใช้ API ใหม่
+- 🧪 B4: ต้องทดลองว่า end detail แบบไหนให้ shape code อะไร และหาวิธีที่ได้ BS 8666 shape 21
+- ✅ B5: แก้ใน `BatchTool` (ฝั่ง server) ไม่ต้องใช้ Tekla API
+
+**หมวด C: tool ระดับสูง**
+- ✅🧪 C1: ใช้ API ของ Phase 9 และ 11 ได้ทั้งหมด ค่า 100 mm ของ modifier, R, cover และทิศชั้นนอกต้องรับจากผู้เรียก (ตามกติกาไม่ฝังค่ามาตรฐาน) ต้องทำ A1 และ B2 ก่อน
+- ✅🧪 C2: UDA ของ "Concrete covers for rebar sets" อยู่ใน `Environments\common\system\objects_rebar_set.inp` (ชื่อหัวข้อใน `bin\messages\joints.ail` คือ `albl_Concrete_covers_for_rebar_sets`): `__CovThickCoordSys` (option ที่มี `j_Global` และ `j_Local`; ไฟล์มี `value("", 2)` แต่ค่าตัวเลขที่ Tekla เก็บจริงต้องอ่านจากโมเดล), `__CovThickTop`, `__CovThickBottom`, `__CovThickSides`, `__CovThickFront`, `__CovThickBack`, `__CovThickStart`, `__CovThickEnd` (distance) ต้อง spike ว่า `SetUserProperty` กับชื่อที่ขึ้นต้นด้วย `__` ใช้ได้ และ set ที่มีอยู่ปรับตามทันทีไหม
+- ✅ C3: แปลง `size_x_mm` และ `size_y_mm` เป็น profile และตำแหน่งในฝั่งโค้ด
+- ✅ C4: ใช้ `settings.json` ที่มีอยู่ (`Settings`) แต่ค่า SD→DB และ SR→RB เป็นค่าของผู้ใช้ ไม่ใช่ค่าในโค้ด
+
+**หมวด D: ภาพและไฟล์**
+- ❌ D1: ไม่มีคำสั่ง public สำหรับจับภาพ พบแค่ `Model.UI.SnapshotSettings` (public) กับ `ModelInternal...CreateViewSnapshotToFile` (internal) และไม่พบ macro ที่มากับ Tekla ทางเลือก:
+  - (a) เรียก internal API ด้วย reflection: อาจพังเมื่ออัปเดต Tekla
+  - (b) จับภาพหน้าต่าง Tekla ด้วย Windows `PrintWindow`: ได้ภาพตามที่เห็นบนจอ ไม่ใช่ view ที่เลือก
+  - (c) drawing: ส่งออก PDF ด้วย macro เดิม แล้วแปลงเป็น PNG ด้วย `Windows.Data.Pdf` ของ Windows (ไม่ต้องเพิ่ม dependency แต่ต้อง spike จาก .NET 4.8)
+- 🧪 D2: MCP ส่งภาพ (`image`) และไฟล์ (`resource` แบบ blob) ในผลลัพธ์ได้ ตอนนี้ server ยังไม่มีชนิดนี้ ต้องตรวจว่า Claude Desktop แสดง PDF ที่ส่งมาแบบนี้ไหม และกำหนดขนาดสูงสุด
+
+### 11.2 ลำดับงานที่เสนอ
+
+| Phase | spike | งานหลัก | ความเสี่ยง |
+|---|---|---|---|
+| 17 | S17: T3 (A: `LoadAttributes` + `Modify` กับ view เดิม, B: สร้าง drawing ด้วย `.cud` ที่ใช้ `step_6`, C: macro หน้าต่าง view properties), T5 | T1, T2, T3, T5, T4 | สูง: ถ้า A และ B ไม่ได้ ต้องใช้ macro UI ซึ่งช้าและพังง่าย |
+| 18 | S18: B1, B2, B4 | A1, A2, B1–B5 | กลาง: A1 อาจทำให้ create ที่เคยผ่านกลายเป็น ok:false |
+| 19 | S19: C2 | C1–C4 | กลาง: C1 ขึ้นกับ A1 และ B2 |
+| 20 | S20: D1 (b, c), D2 | D1, D2 | สูง: D1 ไม่มี public API |
+
+### 11.2.1 Phase 17 (อนุมัติแผนและเริ่ม 2026-12-03; อนุมัติผลงาน 2026-12-03)
+
+สร้างแล้ว (76 tools, 180 unit tests ผ่าน) `tests\integration\phase17.ps1 -Apply` ผ่านบน `Rebar-from-MCP` (ผู้ใช้อนุญาต 2026-12-03; drawing ทดสอบถูกลบหมด):
+- deploy คัดลอก 2 ไฟล์ที่ขาด (`e3.vclassif*`) ข้าม 53 ไฟล์ที่เหมือนกัน และ preview ครั้งที่สองไม่มีไฟล์ต้องคัดลอก
+- view 3D ที่โหลด `step_1` ได้ 2 set สีแดง จากนั้นโหลด `step_2` ได้สีแดง 2 set และน้ำเงิน 2 set
+- ไฟล์ view settings ที่คัดลอกเข้าโมเดลขณะเปิดอยู่ (`mcp_p17.vi*` ลบแล้ว) ถูกใช้ทันที จึงไม่ต้องเปิดโมเดลใหม่ ไฟล์ชนิดอื่นยังไม่ได้ทดสอบ
+- **Tekla ไม่ยอมสร้าง cast unit drawing ใบที่สองของ cast unit ที่มี drawing ที่ up to date อยู่แล้ว** (ไม่ใช่เฉพาะ drawing ที่ถูก clone) และไม่บอกเหตุผล
+- mark ของ drawing เป็น `A.1` แต่ `ASSEMBLY_POS` อ่านได้ `A1` รอบแรกจึงหา drawing เดิมไม่เจอ แก้แล้วโดยเทียบทั้ง POS และ PREFIX.SERIAL_NUMBER
+- sequence drawing ที่ 1:15 ได้ view `step_1` (2 แดง) และ `step_2` (2 แดง 2 น้ำเงิน) และลบ 3D view เดิมของ `standard.cud` ส่วน preview จะปฏิเสธเมื่อ cast unit มี drawing อยู่แล้ว
+- ทดสอบเพิ่ม (`tests\integration\phase17-extra.ps1 [-Steel]`, 2026-12-03): คาน WF400X200X8X13 ทดสอบ `MCP_TEST_P17` ได้ assembly และ single part drawing ใบแรก และ preview ใบที่สองแสดง drawing เดิม Tekla ปฏิเสธใบที่สองทั้งสองชนิด ส่วน single part drawing ได้ mark `[A.3]` (ตำแหน่ง assembly) จึงเทียบ ASSEMBLY ด้วย สำหรับชิ้น คสล. ใน cast unit Tekla ปฏิเสธ assembly และ single part drawing ด้วยข้อความ "The given identifier was not of an existing part/assembly" หลังทดสอบได้ลบ drawing และคานแล้ว
+- ⛔ drawing ที่ถูก clone: Open API ไม่มีคำสั่ง clone (`DrawingHandler` ไม่มี) จึงสร้างจาก tool ไม่ได้ และยังไม่ได้ทดสอบ (ต้อง clone ใน UI)
+- เทียบภาพ: export sequence drawing เป็น PDF แล้วเปิดดู (หน้าต่าง Tekla ไม่ได้อยู่ด้านหน้า จึงไม่ได้ดูบนจอ Tekla) view `step_1` มีเหล็กสีแดงอย่างเดียว ส่วน `step_2` มีทั้งสีน้ำเงินและสีแดง ตรงกับ `rebar_shown` ทั้งสอง view อยู่ที่ 1:15 และตาราง bending schedule ของ layout แสดงที่มุมขวาบน ⚠️ mark เหล็กของ `step_2` เกินขอบแผ่นด้านขวา (ตำแหน่ง mark เป็นของ Tekla, tool ไม่ได้จัด) ได้ลบ drawing แล้ว ส่วน PDF อยู่ใน `exports\drawings_p17_seq_check`
+- Installer (2026-12-03): build ผ่าน, unit tests 180 ข้อผ่าน และ smoke test ผ่าน จากการรัน ISCC ครั้งที่สองลงโฟลเดอร์ชั่วคราว installer แพ็ก 71 ไฟล์ คือ 15 ไฟล์เดิมและ 56 ไฟล์ใน `templates\` ⚠️ เลขเวอร์ชันยังเป็น 0.3.1 จึงเขียนทับ `dist\TeklaMcp-Setup-0.3.1.exe` ตัวเดิม ตัวที่ติดตั้งไว้และ backup ไม่ได้รับผลกระทบ ควรเปลี่ยนเวอร์ชันก่อนแจก ติดตั้งทับ 0.3.1 แล้วตามที่ผู้ใช้สั่ง (2026-12-03 13:44; backup อยู่ที่ `backup\0.3.1_20261203_134402`) และ restart Claude แล้ว
+- ทดสอบผ่าน MCP ของ session นี้ด้วยตัวที่ติดตั้ง (worker เป็นลูกของ server ที่ติดตั้ง):
+  - deploy preview: ทุกไฟล์เป็น skip_same 55 ไฟล์
+  - sequence drawing 1:15: step_1 แดง 2, step_2 น้ำเงิน 2 แดง 2 และ read-back ตรง
+  - preview ของ create_drawing ใบที่สองแสดง drawing เดิมพร้อมคำเตือน ส่วน preview ของ sequence drawing ถูกปฏิเสธ
+  - ลบ drawing ทดสอบแล้ว และ audit log มีรายการครบ
+- ทดสอบเพิ่มตามที่ผู้ใช้ขอ (ตัวที่ติดตั้ง):
+  - deploy แบบ apply: ย้าย `e3.vclassif.copt` ไปไว้นอกโมเดลก่อน แล้ว deploy คัดลอกกลับมา 1 ไฟล์ (ข้าม 54 ไฟล์) และไฟล์ที่ได้ตรงกับไฟล์เดิม
+  - create view ด้วย `step_1` ได้แดง 2 และเมื่อ modify view เป็น `step_2` ได้น้ำเงิน 2 แดง 2
+  - **บนหน้าจอ Tekla** ตรงกับ `rebar_shown`: view เดิมเป็นสีน้ำเงินทั้งหมด, view `step_1` เป็นสีแดงอย่างเดียว และ view `step_2` เป็นสีน้ำเงินและแดง
+  - ปิด drawing โดยไม่บันทึกและลบแล้ว
+  - `skip_different`: วางไฟล์ทดสอบที่เนื้อหาต่างไว้แทน `e3.vclassif.copt` (ย้ายไฟล์เดิมออกไปก่อน) ผลคือ preview และ apply แสดง skip_different พร้อมคำเตือน คัดลอก 0 ไฟล์ และไม่เขียนทับไฟล์ทดสอบ จากนั้นคืนไฟล์เดิมแล้ว (hash ตรงกับ template) และ preview กลับเป็น skip_same 55 ไฟล์ หมายเหตุ: `bytes` ในแถว skip_different เป็นขนาดไฟล์ของ template ไม่ใช่ของไฟล์ในโมเดล
+- T1: `templates\drawing\REBAR_sequence\{attributes,templates}` (54 + 1 ไฟล์จาก SSMC_Tekla, ไม่รวม `new_standard*` ที่ Tekla สร้างเอง) + `README.md`; build คัดลอกไปไว้ข้าง exe และ installer แพ็กด้วย ไม่พบชื่อผู้ใช้หรืออีเมลในไฟล์
+- T2: `tekla_deploy_drawing_template` (`Core/DrawingTemplate.cs`): copy / skip_same / skip_different ไม่เขียนทับ (`File.Copy` แบบไม่ overwrite จึงไม่ทับไฟล์ที่เกิดขึ้นระหว่าง preview กับ apply)
+- T3: `tekla_create_drawing_view` สร้าง view ด้วยค่าเริ่มต้น แล้ว `LoadAttributes` + `Modify`; `tekla_modify_drawing_view` มี `set.view_attributes`; ทุก view row มี `rebar_shown` (จำนวนเหล็กและสี)
+- T4: `tekla_create_sequence_drawing`: 3D view ต่อ step ตาม REBAR_SEQ_NO ของ cast unit, ลบ view ที่ drawing settings สร้าง, วางเป็นตารางบนแผ่นหรือตาม `positions_mm`; **ไม่ได้ทำ** Section A และมิติ (ตำแหน่งตัดเป็นการตัดสินใจของผู้ใช้ ใช้ tool เดิมได้) และไม่ได้วางตามตำแหน่งต้นแบบ (ต้นแบบอยู่ใน SSMC_Tekla ซึ่งต้องเปิดเพื่ออ่าน)
+- T5: `tekla_create_drawing` แสดง drawing ชนิดและ mark เดียวกัน (`MarkPosition` เทียบ POS และ PREFIX.SERIAL_NUMBER) พร้อมสถานะ และใส่เป็นสาเหตุที่เป็นไปได้ (เดา) เมื่อ Tekla ปฏิเสธ
+- skill `tekla-rc-direct-modeling` อยู่ในโฟลเดอร์ plugin ของ Claude Desktop จึงไม่แก้ในที่เดิม ส่วนที่ควรตัดอยู่ในรายงาน phase
+
+### 11.3 สิ่งที่ผู้ใช้ต้องตัดสินใจก่อนเริ่ม
+1. อนุมัติแผนนี้และลำดับ phase
+2. โมเดลทดสอบ: `Rebar-from-MCP` เป็นสำเนาที่ให้ apply ได้ไหม (SSMC_Tekla อ่านอย่างเดียว) และ T2 ต้องมีโมเดลสำเนาที่ยังไม่มีไฟล์ template
+3. T2: เปลี่ยนชื่อ `standard.*` ในชุดที่เก็บใน repo หรือยอมรับว่าข้ามไฟล์ เก็บ `new_standard*` (7 ไฟล์) หรือไม่ และตรวจข้อมูลบริษัทใน `company_info` และ `MOS.*` ก่อนขึ้น GitHub
+4. D1: เลือกทางเลือก (a), (b) หรือ (c)
+5. skill `tekla-rc-direct-modeling` อยู่นอก repo จะให้แก้ในที่เดิม หรือเขียนเป็นรายการส่วนที่ควรตัดออกให้ผู้ใช้แก้เอง

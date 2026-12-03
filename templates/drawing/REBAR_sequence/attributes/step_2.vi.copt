@@ -1,0 +1,23 @@
+TITLE_CLASSIFIER 
+{
+    Version= 1.00 
+    Count= 3 
+    SECTION_CLASSIFIER_GROUP 
+    {
+        albl_Rebar 
+        step_1 
+        Rebar-Blue 
+        }
+    SECTION_CLASSIFIER_GROUP 
+    {
+        albl_Rebar 
+        step_2 
+        Rebar-Red 
+        }
+    SECTION_CLASSIFIER_GROUP 
+    {
+        albl_Reinforcement_mark 
+        step_2 
+        MOS 
+        }
+    }

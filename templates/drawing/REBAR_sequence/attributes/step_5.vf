@@ -1,0 +1,18 @@
+TITLE_OBJECT_GROUP 
+{
+    Version= 1.05 
+    Count= 1 
+    SECTION_OBJECT_GROUP 
+    {
+        0 
+        1 
+        CoRebar.Group 
+        REBAR_SEQ_NO 
+        Rebarsequencenumber 
+        <= 
+        albl_LessOrEqual 
+        5.0000000000 
+        0 
+        && 
+        }
+    }

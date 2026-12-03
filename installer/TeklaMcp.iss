@@ -35,6 +35,7 @@ Name: "readonly"; Description: "Read-only mode (block all tools that change the 
 
 [Files]
 Source: "{#BinDir}\*"; Excludes: "*.pdb,*.locked-*,Tekla.*.dll,Trimble.*.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\templates\*"; DestDir: "{app}\templates"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Run]
 Filename: "{app}\TeklaMcp.exe"; Parameters: "--register desktop"; Tasks: desktop;  Flags: runhidden; StatusMsg: "Registering with Claude Desktop..."

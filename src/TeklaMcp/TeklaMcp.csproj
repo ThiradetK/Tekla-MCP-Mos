@@ -14,6 +14,10 @@
     <InternalsVisibleTo Include="TeklaMcp.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Drawing templates for tekla_deploy_drawing_template (installed next to the exe). -->
+    <None Include="..\..\templates\drawing\**\*" Link="templates\drawing\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <!-- Same version as the copy shipped in the Tekla 2026 bin folder (13.0.4 / assembly 13.0.0.0). -->
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />

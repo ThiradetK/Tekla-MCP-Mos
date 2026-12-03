@@ -92,7 +92,8 @@ namespace TeklaMcp.Tools.Drawing
 
             yield return new WorkerWriteTool(w, "tekla_create_drawing", "Create drawing",
                 "Create drawings with a drawing attributes file (default \"standard\"). kind=ga needs name; assembly, single_part and cast_unit need part_guid or part_guids " +
-                "(one drawing per part: the part's assembly / the part / its cast unit) and up-to-date numbering. Optional drawing UDAs. Optionally open a single new drawing in the editor.", ToolLevel.Write,
+                "(one drawing per part: the part's assembly / the part / its cast unit) and up-to-date numbering. Optional drawing UDAs. Optionally open a single new drawing in the editor. " +
+                "The preview lists existing drawings of the same kind and mark with their status (e.g. DrawingWasCloned); when Tekla refuses a drawing it gives no reason, and the result names such a drawing as the possible cause.", ToolLevel.Write,
                 new JObject
                 {
                     ["kind"] = S.String("Drawing type.", new[] { "ga", "assembly", "single_part", "cast_unit" }),
@@ -128,14 +129,15 @@ namespace TeklaMcp.Tools.Drawing
 
             yield return new WorkerWriteTool(w, "tekla_create_drawing_view", "Create drawing view",
                 "Add a view to a drawing: front, top, back, bottom, 3d (of the drawing's objects), section (cut line start_mm -> end_mm in from_view coordinates, depth up/down) " +
-                "or detail (center, boundary point and label point in from_view coordinates). Section and detail need a non-3D from_view. Optional scale and view attributes file." + OpenNote + ObjNote, ToolLevel.Write,
+                "or detail (center, boundary point and label point in from_view coordinates). Section and detail need a non-3D from_view. Optional scale and view settings file: it is loaded into the new view " +
+                "with its view filter and object level settings; the result shows rebar_shown (rebar objects and their colours), the only read-back of those settings." + OpenNote + ObjNote, ToolLevel.Write,
                 new JObject
                 {
                     ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."),
                     ["kind"] = S.String("View kind.", new[] { "front", "top", "back", "bottom", "3d", "section", "detail" }),
                     ["insertion_point_mm"] = P2("View origin on the sheet (not the frame corner or centre),"),
                     ["scale"] = S.Number("Scale denominator (e.g. 20 for 1:20). Default from the view attributes."),
-                    ["view_attributes"] = S.String("View attributes file name. Default: Tekla's default view attributes."),
+                    ["view_attributes"] = S.String("View settings file name (.vi, e.g. \"step_2\"), loaded with its view filter and object level settings. A scale given here replaces the file's scale. Default: Tekla's default view settings."),
                     ["from_view_key"] = S.String("section/detail: view to cut from."),
                     ["start_mm"] = P2("section: cut line start in from_view coordinates,"), ["end_mm"] = P2("section: cut line end,"),
                     ["depth_up_mm"] = S.Number("section: view depth on one side, mm."), ["depth_down_mm"] = S.Number("section: view depth on the other side, mm."),
@@ -143,14 +145,38 @@ namespace TeklaMcp.Tools.Drawing
                 }, new[] { "drawing_id", "kind", "insertion_point_mm" }, "drawing_view_create");
 
             yield return new WorkerWriteTool(w, "tekla_modify_drawing_view", "Modify or delete drawing views",
-                "Move views (origin_mm for one view, move_mm for several), change their scale, or delete them (delete=true; the view's objects go with it, and so can its section/detail mark in another view: the preview lists the candidates). Without origin_mm/move_mm the view origin stays." + OpenNote + ObjNote, ToolLevel.Destructive,
+                "Move views (origin_mm for one view, move_mm for several), change their scale, load view settings (view_attributes, with view filter and object level settings), or delete them (delete=true; the view's objects go with it, and so can its section/detail mark in another view: the preview lists the candidates). Without origin_mm/move_mm the view origin stays." + OpenNote + ObjNote, ToolLevel.Destructive,
                 new JObject
                 {
                     ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."),
                     ["view_keys"] = S.Array(S.String("view_key"), "Views to change (1-50)."),
-                    ["set"] = S.Object(new JObject { ["origin_mm"] = P2("New view origin on the sheet,"), ["move_mm"] = P2("Move by"), ["scale"] = S.Number("New scale denominator.") }),
+                    ["set"] = S.Object(new JObject { ["origin_mm"] = P2("New view origin on the sheet,"), ["move_mm"] = P2("Move by"), ["scale"] = S.Number("New scale denominator."),
+                        ["view_attributes"] = S.String("View settings file name (.vi) to load into the views, with view filter and object level settings. Loaded before scale.") }),
                     ["delete"] = S.Boolean("true = delete the views.")
                 }, new[] { "drawing_id", "view_keys" }, "drawing_view_modify");
+
+            yield return new WorkerWriteTool(w, "tekla_deploy_drawing_template", "Deploy drawing template",
+                "Copy a drawing template shipped with this server (e.g. REBAR_sequence: view, filter, object level, layout and table files) into the attributes and templates folders " +
+                "of the open model. Existing files are never overwritten: the preview lists every file as copy, skip_same (identical file already there) or skip_different " +
+                "(the model keeps its own version, so drawings using that name keep the model's settings).", ToolLevel.Write,
+                new JObject { ["template"] = S.String("Template name, e.g. \"REBAR_sequence\".") },
+                new[] { "template" }, "drawing_template_deploy");
+
+            yield return new WorkerWriteTool(w, "tekla_create_sequence_drawing", "Create rebar sequence drawing",
+                "Create a cast unit drawing of the part's cast unit with one 3D view per rebar placing step: each view loads view settings <view_attributes_prefix><step> " +
+                "(template REBAR_sequence: filter REBAR_SEQ_NO <= step, current step red, earlier steps blue). Steps default to the REBAR_SEQ_NO values of the cast unit's rebar. " +
+                "The views created by the drawing settings are replaced. Views are placed on a grid over the sheet unless positions_mm is given. " +
+                "Section views and dimensions are not added (use tekla_create_drawing_view and tekla_add_drawing_dimensions). Needs up-to-date numbering and the view settings files in the model " +
+                "(tekla_deploy_drawing_template). The preview lists existing drawings of the same mark.", ToolLevel.Write,
+                new JObject
+                {
+                    ["part_guid"] = S.String("A part of the cast unit."),
+                    ["drawing_attributes"] = S.String("Cast unit drawing settings name. Default \"standard\"."),
+                    ["steps"] = S.Array(S.Integer("Step (REBAR_SEQ_NO)", 1), "Steps to draw (1-12). Default: the REBAR_SEQ_NO values > 0 of the cast unit's rebar."),
+                    ["view_attributes_prefix"] = S.String("View settings name before the step number. Default \"step_\"."),
+                    ["scale"] = S.Number("Scale denominator of every step view (e.g. 20). Default: the view settings' scale."),
+                    ["positions_mm"] = S.Array(S.Array(S.Number("mm"), "[x, y]"), "View origins on the sheet, one per step. Default: a grid over the sheet.")
+                }, new[] { "part_guid" }, "drawing_sequence_create");
 
             yield return new WorkerWriteTool(w, "tekla_add_drawing_dimensions", "Add drawing dimensions",
                 "Add a straight dimension line through points_mm (view coordinates) in a view; direction gives the side the line is drawn on, distance_mm its offset. " +

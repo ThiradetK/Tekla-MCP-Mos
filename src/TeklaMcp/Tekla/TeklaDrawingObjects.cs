@@ -124,6 +124,7 @@ namespace TeklaMcp.Tekla
                 else { planned["center_mm"] = P2(Pt2(p, "center_mm")); planned["boundary_mm"] = P2(Pt2(p, "boundary_mm")); planned["label_mm"] = P2(Pt2(p, "label_mm")); }
             }
             var preview = Preview("Create a " + kind + " view in drawing " + Id(d) + " at sheet [" + ins.X + ", " + ins.Y + "] mm.", planned);
+            if (planned["view_attributes"] != null && ViewSettingsWarning(_session.RequireModel(), (string)planned["view_attributes"]) is string vw) ((JArray)preview["warnings"]).Add(vw);
             NoteOpen(preview, dh);
             if (!apply) return preview;
 
@@ -134,7 +135,7 @@ namespace TeklaMcp.Tekla
             {
                 // Tekla may change the Point objects it is given, so the ones used for the comparison are never passed in
                 var at = Pt2(p, "insertion_point_mm");
-                var va = planned["view_attributes"] != null ? new TSD.View.ViewAttributes((string)planned["view_attributes"]) : new TSD.View.ViewAttributes();
+                var va = new TSD.View.ViewAttributes();
                 TSD.View v = null; bool ok;
                 switch (kind)
                 {
@@ -153,6 +154,12 @@ namespace TeklaMcp.Tekla
                         break;
                 }
                 if (!ok || v == null) throw new TeklaException("insert_failed", "Tekla refused to create the " + kind + " view.");
+                // spike S17: settings given at creation skip the view filter and object level settings; loading them into the view applies them
+                if (planned["view_attributes"] != null)
+                {
+                    LoadViewSettings(v, (string)planned["view_attributes"]);
+                    if (!ad.CommitChanges() || !v.Select()) throw new TeklaException("modify_failed", "Could not read the new view back after loading its settings.");
+                }
                 if (!SetView(ad, v, (double?)planned["scale"], Pt2(p, "insertion_point_mm"))) throw new TeklaException("insert_failed", "View.Modify returned false for the new view.");
             });
             var d2 = After(dh, id);
@@ -168,7 +175,7 @@ namespace TeklaMcp.Tekla
             }
             var r = Applied("Created a " + kind + " view" + (newKey != null ? " " + newKey : "") + ".", new[] { id }, new JArray(added.Select(ViewRow)), mism);
             r["view_key"] = newKey;
-            r["not_read_back"] = new JArray("view_attributes", "section line and depths", "detail points");
+            r["not_read_back"] = new JArray("view filter and object level settings (only their effect: rebar_shown)", "section line and depths", "detail points");
             return r;
         }
 
@@ -183,7 +190,7 @@ namespace TeklaMcp.Tekla
             var views = keys.Select(k => ViewByKey(src, k)).ToList();
             bool delete = (bool?)p["delete"] ?? false;
             var set = p["set"] as JObject;
-            if (!delete && (set == null || !set.Properties().Any())) throw Invalid("give set (origin_mm, move_mm, scale) or delete=true.");
+            if (!delete && (set == null || !set.Properties().Any())) throw Invalid("give set (origin_mm, move_mm, scale, view_attributes) or delete=true.");
             if (delete && set != null && set.Properties().Any()) throw Invalid("give either set or delete=true, not both.");
             if (set != null && set["origin_mm"] != null && set["move_mm"] != null) throw Invalid("give origin_mm or move_mm, not both.");
             if (set != null && set["origin_mm"] != null && views.Count > 1) throw Invalid("origin_mm moves one view; use move_mm for several views.");
@@ -194,6 +201,7 @@ namespace TeklaMcp.Tekla
                 if (set["origin_mm"] != null) c["origin_mm"] = new JObject { ["from"] = P2(v.Origin), ["to"] = P2(Pt2(set, "origin_mm")) };
                 if (set["move_mm"] != null) { var mv = Pt2(set, "move_mm"); c["origin_mm"] = new JObject { ["from"] = P2(v.Origin), ["to"] = P2(new T3D.Point(v.Origin.X + mv.X, v.Origin.Y + mv.Y, 0)) }; }
                 if (set["scale"] != null) c["scale"] = new JObject { ["from"] = v.Attributes.Scale, ["to"] = Positive((double?)set["scale"], "scale") };
+                if (set["view_attributes"] != null) c["view_attributes"] = new JObject { ["to"] = (string)set["view_attributes"] ?? throw Invalid("view_attributes must be a view settings name."), ["rebar_shown_before"] = RebarShown(v) };
                 return c;
             }));
             var preview = Preview((delete ? "DELETE " : "Modify ") + views.Count + " view(s) in drawing " + Id(d) + (delete ? " with everything in them. This cannot be undone." : "."), new JObject { ["changes"] = changes });
@@ -201,6 +209,7 @@ namespace TeklaMcp.Tekla
             // deleting a detail view also removed its detail mark in the front view (apply test); the API does not link a mark to its view
             var symbols = delete ? Symbols(src).Where(k => !keys.Any(x => k.StartsWith(x + "/"))).ToList() : new List<string>();
             if (delete) preview["marks_in_other_views_may_be_deleted"] = new JArray(symbols);
+            if (set?["view_attributes"] != null && ViewSettingsWarning(_session.RequireModel(), (string)set["view_attributes"]) is string vw) ((JArray)preview["warnings"]).Add(vw);
             NoteOpen(preview, dh);
             if (!apply) return preview;
 
@@ -211,6 +220,8 @@ namespace TeklaMcp.Tekla
                 {
                     var v = ViewByKey(ed, (string)c["view_key"]);
                     if (delete) { if (!v.Delete()) mism.Add((string)c["view_key"] + ": Delete returned false"); continue; }
+                    // view settings first: loading them also sets their scale, which a requested scale then replaces
+                    if (c["view_attributes"] != null) { LoadViewSettings(v, (string)c["view_attributes"]["to"]); if (!ed.CommitChanges() || !v.Select()) mism.Add((string)c["view_key"] + ": not read back after loading view settings"); }
                     // without origin_mm/move_mm the origin stays where it is (a scale change alone would move it)
                     var to = c["origin_mm"] != null ? Pt2((JObject)c["origin_mm"], "to") : new T3D.Point(v.Origin.X, v.Origin.Y, 0);
                     if (!SetView(ed, v, (double?)c["scale"]?["to"], to)) mism.Add((string)c["view_key"] + ": Modify returned false");
@@ -597,7 +608,8 @@ namespace TeklaMcp.Tekla
         private static JObject ViewRow(TSD.View v) => new JObject
         {
             ["view_key"] = ViewKey(v), ["view_type"] = v.ViewType.ToString().TrimStart('_'), ["name"] = v.Name, ["scale"] = v.Attributes.Scale, ["fixed_placing"] = v.Attributes.FixedViewPlacing,
-            ["origin_mm"] = P2(v.Origin), ["width_mm"] = Math.Round(v.Width, 1), ["height_mm"] = Math.Round(v.Height, 1)
+            ["origin_mm"] = P2(v.Origin), ["width_mm"] = Math.Round(v.Width, 1), ["height_mm"] = Math.Round(v.Height, 1),
+            ["rebar_shown"] = RebarShown(v)
         };
 
         internal static string ObjKind(TSD.DrawingObject o) =>

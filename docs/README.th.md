@@ -3,7 +3,7 @@
 เชื่อม **Claude Desktop** และ **Claude Code** เข้ากับ **Tekla Structures 2026** ผ่าน Tekla Open API
 ให้ Claude ค้นหา อ่านข้อมูล สรุปปริมาณ ส่งออกตาราง และสร้าง/แก้ไขชิ้นงานในโมเดลได้ โดยทุกคำสั่งที่เปลี่ยนโมเดลต้องให้ผู้ใช้อนุมัติก่อนเสมอ
 
-- 74 tools: อ่านอย่างเดียว 29 ตัว (รวม validate, clash check, รายการ drawing, export IFC/NC/SKP/PDF/DWG/DXF), เปลี่ยนโมเดล/drawing 45 ตัว รวม `tekla_batch_execute` (รายละเอียดใน [TOOLS.md](TOOLS.md))
+- 76 tools: อ่านอย่างเดียว 29 ตัว (รวม validate, clash check, รายการ drawing, export IFC/NC/SKP/PDF/DWG/DXF), เปลี่ยนโมเดล/drawing 47 ตัว (รวมติดตั้ง drawing template และสร้าง drawing ลำดับผูกเหล็ก) รวม `tekla_batch_execute` (รายละเอียดใน [TOOLS.md](TOOLS.md))
 - กฎความปลอดภัย: [SAFETY.md](SAFETY.md)
 - หน่วย: ความยาว mm, น้ำหนัก kg, มุม องศา; พิกัดเป็น global เสมอ
 
@@ -140,6 +140,9 @@ Settings → Apps → Installed apps → **Tekla MCP Server** → Uninstall
 - `tekla_clash_check` ได้ 0 clash ไม่ได้แปลว่าไม่มีชิ้นซ้อนกัน Tekla ไม่รายงานคอนกรีตหล่อในที่วัสดุเดียวกันที่ซ้อนกัน (ทดสอบเมื่อเปิด pour management) และไม่รายงานเหล็กที่เข้าไปในคอนกรีตของชิ้นอื่น ใช้ `tekla_validate_model` หาชิ้นงานที่ซ้อนกันแทนได้ ส่วนการตรวจเหล็กรับได้ไม่เกิน 1,000 เส้นต่อครั้ง เพราะถ้ามากกว่านี้ Tekla อาจไม่ตอบสนองหลายนาที
 - `tekla_clash_check` ใช้ selection ใน Tekla ระหว่างตรวจ (คืน selection เดิมให้หลังตรวจ) และหยุดเมื่อเกิน `teklaTimeoutSeconds` - 5 วินาที
 - Drawing ไม่มี GUID ใน Open API จึงอ้างด้วย `drawing_id` = "ชนิด|mark|เวลาสร้าง" จาก `tekla_list_drawings`
+- ถ้าสร้าง view โดยส่งชื่อ view settings ให้ Open API ไปพร้อมกัน view จะไม่ได้ view filter และ object level settings ไปด้วย โปรแกรมจึงสร้าง view ก่อน แล้วค่อยโหลด settings ใส่ view นั้น (`tekla_create_drawing_view`, `tekla_modify_drawing_view`, `tekla_create_sequence_drawing`) API อ่านค่า filter กลับมาไม่ได้ ผลลัพธ์จึงแสดงแค่จำนวนเหล็กในแต่ละ view และสีของเหล็ก (`rebar_shown`)
+- `tekla_deploy_drawing_template` คัดลอก drawing template ที่มากับโปรแกรม (`templates\drawing\<ชื่อ>`) ลงโฟลเดอร์ `attributes` และ `templates` ของโมเดล ไฟล์ที่มีอยู่แล้วจะถูกข้าม ไม่เขียนทับ รายละเอียดของ template `REBAR_sequence` อยู่ใน `templates\drawing\REBAR_sequence\README.md`
+- เมื่อ Tekla ไม่ยอมสร้าง drawing จะไม่บอกเหตุผล `tekla_create_drawing` จึงแสดง drawing ที่มีอยู่แล้วซึ่งเป็นชนิดเดียวกันและ mark เดียวกัน (เช่น drawing ที่มีสถานะ `DrawingWasCloned`) ว่าเป็นสาเหตุที่เป็นไปได้ แต่เป็นการเดา
 - `tekla_run_numbering` ไม่มี API ตรง จึงเขียน macro ชั่วคราวลงโฟลเดอร์ `XS_MACRO_DIRECTORY\modeling` แล้วลบทิ้งหลังรัน
 - Export IFC (2x3 / 4 / 4.3) และ NC (DSTV) เขียนลงโฟลเดอร์ใหม่ใน `exportDir` หรือ `output_dir` ทุกครั้ง (ไม่เขียนทับ)
 - `output_dir` ใช้ได้เฉพาะ `exportDir` และโฟลเดอร์ใน `allowedExportDirs` (รวมโฟลเดอร์ย่อย) โปรแกรมไม่ได้ตรวจ junction ในโฟลเดอร์ที่อนุญาต
