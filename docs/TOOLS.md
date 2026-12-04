@@ -1,6 +1,6 @@
 # Tools
 
-Generated from the server's `tools/list` (TeklaMcp 0.4.1, 79 tools). Units: mm, kg, degrees; coordinates are global.
+Generated from the server's `tools/list` (TeklaMcp 0.4.2, 79 tools). Units: mm, kg, degrees; coordinates are global.
 
 Every WRITE / DESTRUCTIVE tool also takes `mode` (`"preview"` | `"apply"`, required) and `confirm_token` (required for apply). See [SAFETY.md](SAFETY.md).
 
