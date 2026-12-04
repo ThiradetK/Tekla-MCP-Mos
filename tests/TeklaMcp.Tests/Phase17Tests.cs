@@ -57,7 +57,7 @@ namespace TeklaMcp.Tests
         public void ShippedTemplate_IsInTheBuildOutput()
         {
             var plan = DrawingTemplate.Plan(DrawingTemplate.Folder(DrawingTemplate.Root, "REBAR_sequence"), Path.Combine(_dir, "empty"));
-            Assert.Equal(55, plan.Count);   // 54 attributes files + 1 table template
+            Assert.Equal(56, plan.Count);   // 55 attributes files + 1 table template
             Assert.All(plan, i => Assert.Equal("copy", i.Action));
             Assert.Contains(plan, i => i.Path == @"attributes\step_6.vi.copt");
             Assert.DoesNotContain(plan, i => i.Path.Contains("new_standard") || i.Path.EndsWith("README.md"));

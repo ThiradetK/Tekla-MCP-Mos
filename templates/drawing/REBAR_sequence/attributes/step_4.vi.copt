@@ -1,7 +1,7 @@
 TITLE_CLASSIFIER 
 {
     Version= 1.00 
-    Count= 5 
+    Count= 6 
     SECTION_CLASSIFIER_GROUP 
     {
         albl_Rebar 
@@ -29,7 +29,13 @@ TITLE_CLASSIFIER
     SECTION_CLASSIFIER_GROUP 
     {
         albl_Reinforcement_mark 
+        step_3 
+        MOS-None 
+        }
+    SECTION_CLASSIFIER_GROUP 
+    {
+        albl_Reinforcement_mark 
         step_4 
-        MOS 
+        MOS 
         }
     }
