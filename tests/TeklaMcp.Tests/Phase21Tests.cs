@@ -83,7 +83,8 @@ namespace TeklaMcp.Tests
             public JObject InputSchema => SchemaBuilder.ForWrite(new JObject
             {
                 ["drawing_id"] = SchemaBuilder.String("d"), ["view_key"] = SchemaBuilder.String("v"), ["from_view_key"] = SchemaBuilder.String("v"),
-                ["guid"] = SchemaBuilder.String("g"), ["delete"] = SchemaBuilder.Boolean("x")
+                ["guid"] = SchemaBuilder.String("g"), ["delete"] = SchemaBuilder.Boolean("x"),
+                ["view_keys"] = SchemaBuilder.Array(SchemaBuilder.String("v"), "v"), ["part_guids"] = SchemaBuilder.Array(SchemaBuilder.String("g"), "g")
             });
             public ToolResult Preview(JObject a) => ToolResult.Ok("preview " + Name, new JObject());
             public ToolResult Apply(JObject a)
@@ -138,6 +139,73 @@ namespace TeklaMcp.Tests
             var r = b.Preview(Steps(("tekla_modify_drawing_view", new JObject { ["drawing_id"] = "x", ["delete"] = true })));
             Assert.True(r.IsError);
             Assert.Contains("deleting drawing views is not allowed", r.Summary + r.Data);
+        }
+
+        [Fact]
+        public void Batch_RefusesNonBooleanDelete_AsInvalidArguments()
+        {
+            var b = new BatchTool(new IWriteTool[] { new Step("tekla_modify_drawing_view") });
+            var r = b.Preview(Steps(("tekla_modify_drawing_view", new JObject { ["drawing_id"] = "x", ["delete"] = new JObject() })));
+            Assert.True(r.IsError);
+            Assert.Equal("invalid_arguments", (string)r.Data["error"]["code"]);
+        }
+
+        private static BatchTool DrawingBatch() => new BatchTool(new[] { "tekla_create_drawing", "tekla_create_sequence_drawing", "tekla_create_drawing_view",
+            "tekla_arrange_drawing", "tekla_modify_drawing_view", "tekla_modify_drawing_objects", "tekla_add_drawing_marks" }.Select(n => (IWriteTool)new Step(n)));
+
+        [Fact]
+        public void Batch_RefusesViewKeyAfterAStepThatMayMoveViewsOfThatDrawing()
+        {
+            var b = DrawingBatch();
+            var view = ("tekla_create_drawing_view", new JObject { ["drawing_id"] = "{{step1.drawing_id}}" });
+            var marks = ("tekla_add_drawing_marks", new JObject { ["drawing_id"] = "{{step1.drawing_id}}", ["view_key"] = "{{step2.view_key}}" });
+            foreach (var mover in new[] { "tekla_arrange_drawing", "tekla_modify_drawing_view" })
+            {
+                var r = b.Preview(Steps(("tekla_create_sequence_drawing", new JObject()), view, (mover, new JObject { ["drawing_id"] = "{{step1.drawing_id}}" }), marks));
+                Assert.True(r.IsError);
+                Assert.Contains("step 3 (" + mover + ") may move views of that drawing", r.Summary + r.Data);
+            }
+            // marks before the arrange step, or an arrange of another drawing: fine
+            Assert.False(b.Preview(Steps(("tekla_create_sequence_drawing", new JObject()), view, marks, ("tekla_arrange_drawing", new JObject { ["drawing_id"] = "{{step1.drawing_id}}" }))).IsError);
+            Assert.False(b.Preview(Steps(("tekla_create_sequence_drawing", new JObject()), view, ("tekla_arrange_drawing", new JObject { ["drawing_id"] = "other" }), marks)).IsError);
+        }
+
+        [Fact]
+        public void Batch_DeferredDrawingChange_MustActOnWhatTheBatchMade()
+        {
+            var b = DrawingBatch();
+            var view = ("tekla_create_drawing_view", new JObject { ["drawing_id"] = "existing" });
+            // an existing view next to a new one, in an existing drawing: refused (no preview for the existing view)
+            var r = b.Preview(Steps(view, ("tekla_modify_drawing_view", new JObject { ["drawing_id"] = "existing", ["view_keys"] = new JArray("{{step1.view_key}}", "Front@120,150") })));
+            Assert.True(r.IsError);
+            Assert.Contains("changes an existing drawing (existing)", r.Summary + r.Data);
+            // only the new view: fine; a deferred change of objects in an existing drawing: refused
+            Assert.False(b.Preview(Steps(view, ("tekla_modify_drawing_view", new JObject { ["drawing_id"] = "existing", ["view_keys"] = new JArray("{{step1.view_key}}") }))).IsError);
+            Assert.True(b.Preview(Steps(view, ("tekla_modify_drawing_objects", new JObject { ["drawing_id"] = "existing", ["guid"] = "{{step1.view_key}}" }))).IsError);
+            // a new drawing: fine
+            Assert.False(b.Preview(Steps(("tekla_create_sequence_drawing", new JObject()), ("tekla_arrange_drawing", new JObject { ["drawing_id"] = "{{step1.drawing_id}}" }))).IsError);
+        }
+
+        [Fact]
+        public void Batch_RefusesDrawingIdOfAStepWithSeveralDrawings()
+        {
+            var b = DrawingBatch();
+            var arrange = ("tekla_arrange_drawing", new JObject { ["drawing_id"] = "{{step1.drawing_id}}" });
+            var r = b.Preview(Steps(("tekla_create_drawing", new JObject { ["part_guids"] = new JArray("a", "b") }), arrange));
+            Assert.True(r.IsError);
+            Assert.Contains("which makes 2 drawings", r.Summary + r.Data);
+            Assert.False(b.Preview(Steps(("tekla_create_drawing", new JObject { ["part_guids"] = new JArray("a") }), arrange)).IsError);
+        }
+
+        [Fact]
+        public void LeaderCrossings_FoundOnlyWhenSegmentsCross()
+        {
+            // leaders from (0, 0) and (900, -1) into a column at x = 1000, marks pushed down to y -100 and -150 (order kept): at x 900 A is below B, at 1000 above
+            var w = DrawingLayout.Crossings(new[] { ("A", 0.0, 0.0, 1000.0, -100.0), ("B", 900.0, -1.0, 1000.0, -150.0) });
+            Assert.Single(w);
+            Assert.Contains("A and B cross", w[0]);
+            Assert.Empty(DrawingLayout.Crossings(new[] { ("A", 0.0, 0.0, 1000.0, 100.0), ("B", 900.0, -1.0, 1000.0, 50.0) }));   // order kept
+            Assert.Empty(DrawingLayout.Crossings(new[] { ("A", 0.0, 0.0, 1000.0, 100.0), ("B", 1000.0, 100.0, 1100.0, 0.0) }));   // touch at an end
         }
 
         [Fact]

@@ -65,7 +65,7 @@ namespace TeklaMcp.Tekla
             try
             {
                 var views = new JArray(Views(Current(dh, d)).Select(ViewRow));
-                var layout = Layout(dh, d);
+                var layout = PageLayout(dh, d, offset);
                 ApplyFrames(views, layout);
                 row["views"] = views; row["layout"] = layout;
             }

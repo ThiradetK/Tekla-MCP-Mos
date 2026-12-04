@@ -48,7 +48,7 @@ namespace TeklaMcp.Tekla
                     rows.Add(ObjRow(m, o, key, kind, inView));
                 }
             }
-            var layout = Layout(dh, d);
+            var layout = PageLayout(dh, d, offset);
             ApplyFrames(views, layout);
             return new JObject
             {
@@ -398,7 +398,7 @@ namespace TeklaMcp.Tekla
 
             // Rebar set objects have no id or position, and enumeration order differs between the closed and the open drawing, so the targets are
             // found again (same rule) in the opened drawing and matched to the plan by the model bars they show.
-            string id = Id(d), key = ViewKey(v); var mism = new JArray(); int inserted = 0, unsized = 0; var overlaps = new List<string>();
+            string id = Id(d), key = ViewKey(v); var mism = new JArray(); int inserted = 0, unsized = 0; var overlaps = new List<string>(); var crossings = new List<string>(); string noOverlapCheck = null;
             Edit(dh, d, ad =>
             {
                 var av = ViewByKey(ad, key);
@@ -444,6 +444,9 @@ namespace TeklaMcp.Tekla
                     .Select(z => { z.mk.Select(); var b = z.mk.GetAxisAlignedBoundingBox(); return (z.mk, z.x, w: b?.Width ?? 0, h: b?.Height ?? 0); }).ToList();
                 unsized = sized.Count(z => z.w <= 0 || z.h <= 0);
                 var at = DrawingLayout.Column(sized.Select(z => (z.x.Leader.Y, z.w, z.h)).ToList(), side == "right", lo, hi, g);
+                // leader from its start to the near edge of the mark box (the box is centred on the insertion point)
+                crossings.AddRange(DrawingLayout.Crossings(sized.Select((z, i) => ("the mark at [" + R(at[i].x) + ", " + R(at[i].y) + "]",
+                    z.x.Leader.X, z.x.Leader.Y, at[i].x + (side == "right" ? -z.w / 2 : z.w / 2), at[i].y)).ToList()));
                 for (int i = 0; i < sized.Count; i++)
                 {
                     var (mk, x, _, _) = sized[i];
@@ -451,7 +454,8 @@ namespace TeklaMcp.Tekla
                     mk.InsertionPoint = new T3D.Point(x.Ins.X, x.Ins.Y, 0);
                     if (!mk.Modify()) throw new TeklaException("modify_failed", "Moving the new mark of " + x.Row["object_id"] + " into the column failed. The drawing was closed without saving (if it is open in Tekla, check it).");
                 }
-                if (made.Count > 1 && ad.CommitChanges())
+                if (made.Count > 1 && !ad.CommitChanges()) noOverlapCheck = "The overlap check of the new marks did not run (CommitChanges returned false before it): check the marks.";
+                else if (made.Count > 1)
                 {
                     var boxes = new List<DrawingLayout.Frame>();
                     foreach (var (mk, x) in made)
@@ -479,8 +483,10 @@ namespace TeklaMcp.Tekla
             }
             if (inserted != placedPlan.Count) mism.Add("planned " + placedPlan.Count + " mark(s), inserted " + inserted);
             var result = Applied("Inserted " + inserted + " mark(s) in view " + key + (auto ? ", in a column on the " + side + " of the view's frame" : "") + "." +
-                (overlaps.Count > 0 ? " " + overlaps.Count + " pair(s) of the new marks overlap (see warnings); move them with tekla_modify_drawing_objects." : ""), new[] { id }, rows, mism);
-            var warnings = new JArray(overlaps.Select(x => x + " Mark boxes are in view coordinates (mm at the view scale)."));
+                (overlaps.Count > 0 ? " " + overlaps.Count + " pair(s) of the new marks overlap (see warnings); move them with tekla_modify_drawing_objects." : "") +
+                (crossings.Count > 0 ? " " + crossings.Count + " pair(s) of leader lines cross (see warnings)." : ""), new[] { id }, rows, mism);
+            var warnings = new JArray(overlaps.Select(x => x + " Mark boxes are in view coordinates (mm at the view scale).").Concat(crossings));
+            if (noOverlapCheck != null) warnings.Add(noOverlapCheck);
             if (unsized > 0) warnings.Add(unsized + " new mark(s) read no size from Tekla and were placed as if they had none: check them.");
             result["warnings"] = warnings;
             // the column can reach past the view's frame, onto other views or off the sheet
@@ -831,6 +837,17 @@ namespace TeklaMcp.Tekla
         /// </summary>
         private static JObject Layout(TSD.DrawingHandler dh, TSD.Drawing d)
         {
+            // a layout that cannot be read must not fail the read or write tool that asked for it
+            try { return ReadLayout(dh, d); }
+            catch (Exception ex) when (!(ex is OutOfMemoryException)) { return new JObject { ["sizes_from"] = "unavailable: " + ex.GetBaseException().Message }; }
+        }
+
+        /// <summary>Read tools: only the first page (offset 0) opens a closed drawing to read the layout, so paging does not open it again and again.</summary>
+        private static JObject PageLayout(TSD.DrawingHandler dh, TSD.Drawing d, int offset) =>
+            offset == 0 ? Layout(dh, d) : new JObject { ["sizes_from"] = "not read on later pages (offset > 0): the first page (offset 0) has the view sizes and layout" };
+
+        private static JObject ReadLayout(TSD.DrawingHandler dh, TSD.Drawing d)
+        {
             var r = new JObject();
             var act = Active(dh);
             List<DrawingLayout.Frame> frames; TSD.Drawing src;
@@ -854,11 +871,8 @@ namespace TeklaMcp.Tekla
             return r;
         }
 
-        private static List<DrawingLayout.Frame> Frames(TSD.Drawing d) => Views(d).Select(v =>
-        {
-            var b = v.GetAxisAlignedBoundingBox();
-            return new DrawingLayout.Frame(ViewKey(v), b.LowerLeft.X, b.LowerLeft.Y, b.UpperRight.X, b.UpperRight.Y);
-        }).ToList();
+        private static List<DrawingLayout.Frame> Frames(TSD.Drawing d) => Views(d).Select(v => (v, b: v.GetAxisAlignedBoundingBox())).Where(x => x.b != null)
+            .Select(x => new DrawingLayout.Frame(ViewKey(x.v), x.b.LowerLeft.X, x.b.LowerLeft.Y, x.b.UpperRight.X, x.b.UpperRight.Y)).ToList();
 
         /// <summary>Adds the layout of drawing id to a write result; warnings are named in the summary.</summary>
         private static JObject WithLayout(JObject r, TSD.DrawingHandler dh, string id)

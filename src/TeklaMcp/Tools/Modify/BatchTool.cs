@@ -31,6 +31,10 @@ namespace TeklaMcp.Tools.Modify
         // Speed-up report item 3: steps whose result names a NEW drawing ({{stepN.drawing_id}} = its first affected id) or view ({{stepN.view_key}}).
         internal static readonly HashSet<string> DrawingCreatingTools = new HashSet<string> { "tekla_create_drawing", "tekla_create_sequence_drawing" };
         internal const string ViewCreatingTool = "tekla_create_drawing_view";
+        // view_key = type@origin, so these steps can change the key of any view in their drawing
+        private static readonly HashSet<string> ViewMovingTools = new HashSet<string> { "tekla_arrange_drawing", "tekla_modify_drawing_view" };
+        // drawing steps that change existing drawing objects (not only add new ones)
+        private static readonly HashSet<string> DrawingModifyingTools = new HashSet<string> { "tekla_modify_drawing_view", "tekla_modify_drawing_objects", "tekla_arrange_drawing" };
 
         // Steps that act on the objects listed in "guids".
         private static readonly HashSet<string> ActOnGuids = new HashSet<string>
@@ -62,7 +66,8 @@ namespace TeklaMcp.Tools.Modify
             "Run up to " + MaxSteps + " write steps (model: create beam/column/plate/bolts/weld/rebar/grid, assemblies, modify, move, copy, delete; " +
             "drawings: create drawing / sequence drawing, add views, move/scale views or load view settings (not delete), dimensions, marks, modify drawing objects, arrange) " +
             "with ONE preview and ONE confirm_token. Later steps can use what earlier steps created via \"{{stepN.guid}}\" / \"{{stepN.guids[K]}}\", \"{{stepN.drawing_id}}\" and \"{{stepN.view_key}}\" " +
-            "(e.g. a sequence drawing, a front view, a section from it and its dimensions in one call: give the section cut and dimension points in model coordinates); " +
+            "(e.g. a sequence drawing, a front view, a section from it and its dimensions in one call: give the section cut and dimension points in model coordinates; " +
+            "a view key changes when its view moves, so \"{{stepN.view_key}}\" is refused after an arrange or modify view step of the same drawing); " +
             "such steps are only argument-checked in the preview (marked deferred). Apply runs the steps in order and STOPS at the first error or " +
             "read-back mismatch; completed steps stay (no undo). Treated as DESTRUCTIVE: the preview lists every step and every object to be deleted." +
             WriteTools.TwoStep;
@@ -235,10 +240,10 @@ namespace TeklaMcp.Tools.Modify
                 if (name == null || !_tools.TryGetValue(name, out var tool)) { error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + ": tool '" + name + "' is not allowed in a batch."); return list; }
                 var stepArgs = s["args"] as JObject ?? new JObject();
                 if (stepArgs[S.ModeProperty] != null || stepArgs[S.TokenProperty] != null) { error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + ": do not put mode/confirm_token in step args."); return list; }
-                if (name == "tekla_modify_drawing_view" && (bool?)stepArgs["delete"] == true) { error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + ": deleting drawing views is not allowed in a batch (call tekla_modify_drawing_view on its own)."); return list; }
                 var check = (JObject)stepArgs.DeepClone(); check[S.ModeProperty] = "preview";
                 var errs = SchemaValidator.Validate(check, tool.InputSchema);
                 if (errs.Count > 0) { error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + " (" + name + "): " + string.Join("; ", errs)); return list; }
+                if (name == "tekla_modify_drawing_view" && (bool?)stepArgs["delete"] == true) { error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + ": deleting drawing views is not allowed in a batch (call tekla_modify_drawing_view on its own)."); return list; }
                 List<(string text, int step, int index, string kind)> refs;
                 try { refs = Refs(stepArgs).ToList(); }
                 catch (ArgumentException ex) { error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + ": " + ex.Message); return list; }
@@ -253,6 +258,12 @@ namespace TeklaMcp.Tools.Modify
                     string what = r.kind == "drawing_id" ? (DrawingCreatingTools.Contains(src) ? null : "which creates no drawing")
                         : r.kind == "view_key" ? (src == ViewCreatingTool ? null : "which creates no view")
                         : CreatingTools.Contains(src) ? null : "which creates no new objects";
+                    if (what == null && r.kind == "drawing_id" && arr[r.step - 1]["args"]?["part_guids"] is JArray pg && pg.Count > 1)
+                        what = "which makes " + pg.Count + " drawings (the reference would name only the first one); make the drawing you need in its own step";
+                    if (what == null && r.kind == "view_key")
+                        for (int k = r.step; k < i; k++)
+                            if (ViewMovingTools.Contains((string)arr[k]["tool"]) && (string)arr[k]["args"]?["drawing_id"] == (string)arr[r.step - 1]["args"]?["drawing_id"])
+                                what = "but step " + (k + 1) + " (" + arr[k]["tool"] + ") may move views of that drawing first, which changes the key; put step " + (k + 1) + " after this step, or use the view key it returns in a separate call";
                     if (what != null) { error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + ": " + r.text + " refers to step " + r.step + " (" + src + "), " + what + "."); return list; }
                 }
                 // A deferred step gets no preview of its own, so it must not also act on existing objects.
@@ -263,10 +274,21 @@ namespace TeklaMcp.Tools.Modify
                                             "Put the existing objects in a separate step so they get a full preview.");
                     return list;
                 }
+                // The same for drawings: a deferred step that changes drawing objects must act on a drawing or views this batch makes.
+                if (refs.Count > 0 && DrawingModifyingTools.Contains(name) && !IsRef(stepArgs["drawing_id"]) &&
+                    !(name == "tekla_modify_drawing_view" && stepArgs["view_keys"] is JArray keys && keys.Count > 0 && keys.All(IsRef)))
+                {
+                    error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + " (" + name + "): this step uses references, so it gets no preview of its own, but it changes an existing drawing (" +
+                                            stepArgs["drawing_id"] + "). Give drawing_id as {{stepN.drawing_id}}" + (name == "tekla_modify_drawing_view" ? " or only {{stepN.view_key}} view keys" : "") +
+                                            ", or put changes to existing drawings in a separate step so they get a full preview.");
+                    return list;
+                }
                 list.Add((name, stepArgs));
             }
             return list;
         }
+
+        private static bool IsRef(JToken t) => t != null && t.Type == JTokenType.String && Ref.IsMatch((string)t);
 
         /// <summary>References in step args; kind = guid, drawing_id or view_key.</summary>
         internal static IEnumerable<(string text, int step, int index, string kind)> Refs(JToken t)

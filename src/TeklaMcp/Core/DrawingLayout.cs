@@ -44,8 +44,9 @@ namespace TeklaMcp.Core
 
         /// <summary>
         /// Speed-up report item 2: mark centres in a column beside the content (x range lo..hi), gap apart. Marks keep the order of their leader
-        /// heights (top first, ties in the given order), so leaders do not cross; each sits as close to its leader height as the marks above allow,
-        /// then the column moves up so that on average the marks sit at their leader heights. One unit for all values (view mm).
+        /// heights (top first, ties in the given order); each sits as close to its leader height as the marks above allow, then the column moves up
+        /// so that on average the marks sit at their leader heights. One unit for all values (view mm). Leaders can still cross when they start far
+        /// apart in x and marks are pushed away from their leader heights: see Crossings.
         /// </summary>
         public static List<(double x, double y)> Column(IList<(double leaderY, double w, double h)> marks, bool right, double lo, double hi, double gap)
         {
@@ -58,6 +59,22 @@ namespace TeklaMcp.Core
             }
             double up = marks.Count == 0 ? 0 : marks.Average(m => m.leaderY) - y.Average();
             return Enumerable.Range(0, marks.Count).Select(i => (right ? hi + gap + marks[i].w / 2 : lo - gap - marks[i].w / 2, y[i] + up)).ToList();
+        }
+
+        /// <summary>Pairs of line segments (leader lines) that cross; segments that only touch at an end are fine.</summary>
+        public static List<string> Crossings(IList<(string key, double x0, double y0, double x1, double y1)> s)
+        {
+            double Side(double ax, double ay, double bx, double by, double px, double py) => (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+            var w = new List<string>();
+            for (int i = 0; i < s.Count; i++)
+                for (int j = i + 1; j < s.Count; j++)
+                {
+                    var a = s[i]; var b = s[j];
+                    if (Side(a.x0, a.y0, a.x1, a.y1, b.x0, b.y0) * Side(a.x0, a.y0, a.x1, a.y1, b.x1, b.y1) < 0 &&
+                        Side(b.x0, b.y0, b.x1, b.y1, a.x0, a.y0) * Side(b.x0, b.y0, b.x1, b.y1, a.x1, a.y1) < 0)
+                        w.Add("the leader lines of " + a.key + " and " + b.key + " cross; move one of the marks with tekla_modify_drawing_objects.");
+                }
+            return w;
         }
 
         public static string Box(Frame f) => "[" + R(f.X0) + ", " + R(f.Y0) + "] - [" + R(f.X1) + ", " + R(f.Y1) + "]";

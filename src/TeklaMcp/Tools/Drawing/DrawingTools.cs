@@ -59,7 +59,7 @@ namespace TeklaMcp.Tools.Drawing
 
             yield return new WorkerTool(w, "tekla_get_drawing", "Get drawing details",
                 "Details of one drawing: list fields, its views (view_key, name, type, scale, size and frame on the sheet in mm), layout warnings (views off the sheet or overlapping) and the model objects it shows (brief rows, paged). " +
-                "View sizes need the drawing open: a closed drawing is opened without being shown and closed without saving." + IdNote,
+                "View sizes need the drawing open: a closed drawing is opened without being shown and closed without saving (first page only, offset 0)." + IdNote,
                 S.Object(ObjectFilter.Merge(Paging(500, 50), new JObject { ["drawing_id"] = S.String("drawing_id from tekla_list_drawings.") }), "drawing_id"),
                 "drawing_get", null,
                 r => "Drawing " + r["drawing_id"] + ": " + r["model_object_count"] + " model object(s), " + ((r["views"] as JArray)?.Count.ToString() ?? "?") + " view(s), " + r["up_to_date_status"] + ".");
@@ -74,7 +74,7 @@ namespace TeklaMcp.Tools.Drawing
             yield return new WorkerTool(w, "tekla_get_drawing_objects", "Get drawing objects",
                 "Views of a drawing (view_key, type, scale, origin, extent_mm = the view's model extent in view coordinates, frame_mm on the sheet) and their objects: parts (with model GUID and part position), " +
                 "rebar (model GUID of the rebar set / group / bar), marks (text when Tekla returns it, related model ids), dimension lines, texts, section/detail/level/weld marks, bolts. " +
-                "layout gives the sheet size and warns about views off the sheet or overlapping; view sizes need the drawing open, so a closed drawing is opened without being shown and closed without saving. " +
+                "layout gives the sheet size and warns about views off the sheet or overlapping; view sizes need the drawing open, so a closed drawing is opened without being shown and closed without saving (first page only, offset 0). " +
                 "Filter by view_key and types; paged." + IdNote,
                 S.Object(ObjectFilter.Merge(Paging(500, 100), new JObject
                 {

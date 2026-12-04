@@ -51,7 +51,8 @@ FinishedLabel=Setup has installed Tekla MCP Server.%n%nRestart Claude Desktop (Q
 
 [Code]
 { SD40 / SR24: "check" runs without administrator rights (exit 0 = all rows there, 3 = rows missing, else no SE_Asia catalog);
-  only then "add" runs elevated. Stock SE_Asia files belong to SYSTEM (Users: read only). The rows stay after uninstall (models may use them). }
+  only then "add" runs elevated. Stock SE_Asia files belong to SYSTEM (Users: read only). The rows stay after uninstall (models may use them).
+  A silent install never asks for administrator rights: it adds the rows only when Setup already runs as administrator, else it logs the command. }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Exe: String;
@@ -64,7 +65,15 @@ begin
     Log('rebar grades: check exit code ' + IntToStr(Code) + ', nothing to add');
     exit;
   end;
-  ShellExec('runas', Exe, '--rebar-grades add', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if IsAdmin then
+    Exec(Exe, '--rebar-grades add', '', SW_HIDE, ewWaitUntilTerminated, Code)
+  else if WizardSilent then
+  begin
+    Log('rebar grades: rows missing; silent install without administrator rights, so not added. Run as administrator: "' + Exe + '" --rebar-grades add');
+    exit;
+  end
+  else
+    ShellExec('runas', Exe, '--rebar-grades add', '', SW_HIDE, ewWaitUntilTerminated, Code);
   { read back without administrator rights }
   if Exec(Exe, '--rebar-grades check', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
     Log('rebar grades: added')
