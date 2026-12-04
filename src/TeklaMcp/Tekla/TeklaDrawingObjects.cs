@@ -220,10 +220,10 @@ namespace TeklaMcp.Tekla
                 {
                     var v = ViewByKey(ed, (string)c["view_key"]);
                     if (delete) { if (!v.Delete()) mism.Add((string)c["view_key"] + ": Delete returned false"); continue; }
+                    // without origin_mm/move_mm the origin stays where it was before any change: loading view settings or a scale change alone would move it
+                    var to = c["origin_mm"] != null ? Pt2((JObject)c["origin_mm"], "to") : new T3D.Point(v.Origin.X, v.Origin.Y, 0);
                     // view settings first: loading them also sets their scale, which a requested scale then replaces
                     if (c["view_attributes"] != null) { LoadViewSettings(v, (string)c["view_attributes"]["to"]); if (!ed.CommitChanges() || !v.Select()) mism.Add((string)c["view_key"] + ": not read back after loading view settings"); }
-                    // without origin_mm/move_mm the origin stays where it is (a scale change alone would move it)
-                    var to = c["origin_mm"] != null ? Pt2((JObject)c["origin_mm"], "to") : new T3D.Point(v.Origin.X, v.Origin.Y, 0);
                     if (!SetView(ed, v, (double?)c["scale"]?["to"], to)) mism.Add((string)c["view_key"] + ": Modify returned false");
                 }
             });
