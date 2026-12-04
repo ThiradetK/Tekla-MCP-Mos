@@ -32,6 +32,7 @@ RestartApplications=no
 Name: "desktop";  Description: "Register with Claude Desktop"
 Name: "code";     Description: "Register with Claude Code (needs the 'claude' command)"; Flags: unchecked
 Name: "readonly"; Description: "Read-only mode (block all tools that change the Tekla model)"; Flags: unchecked
+Name: "rebargrades"; Description: "Add the Thai rebar grades SD40 and SR24 to Tekla's SE_Asia rebar catalog (asks for administrator rights only if rows are missing; keeps a backup)"
 
 [Files]
 Source: "{#BinDir}\*"; Excludes: "*.pdb,*.locked-*,Tekla.*.dll,Trimble.*.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -49,6 +50,29 @@ Filename: "{app}\TeklaMcp.exe"; Parameters: "--unregister all"; Flags: runhidden
 FinishedLabel=Setup has installed Tekla MCP Server.%n%nRestart Claude Desktop (Quit from the tray icon, then start it again) to load the 'tekla' server.%n%nTo check the setup, run in a terminal:%n"{app}\TeklaMcp.exe" --doctor
 
 [Code]
+{ SD40 / SR24: "check" runs without administrator rights (exit 0 = all rows there, 3 = rows missing, else no SE_Asia catalog);
+  only then "add" runs elevated. Stock SE_Asia files belong to SYSTEM (Users: read only). The rows stay after uninstall (models may use them). }
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Exe: String;
+  Code: Integer;
+begin
+  if (CurStep <> ssPostInstall) or not WizardIsTaskSelected('rebargrades') then exit;
+  Exe := ExpandConstant('{app}\TeklaMcp.exe');
+  if not Exec(Exe, '--rebar-grades check', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 3) then
+  begin
+    Log('rebar grades: check exit code ' + IntToStr(Code) + ', nothing to add');
+    exit;
+  end;
+  ShellExec('runas', Exe, '--rebar-grades add', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  { read back without administrator rights }
+  if Exec(Exe, '--rebar-grades check', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+    Log('rebar grades: added')
+  else
+    SuppressibleMsgBox('The rebar grades SD40 and SR24 were not added to Tekla''s SE_Asia rebar catalog (administrator rights refused, or the file could not be written).' + #13#10#13#10 +
+                       'To add them later, run in a terminal opened as administrator:' + #13#10 + '"' + Exe + '" --rebar-grades add', mbInformation, MB_OK, IDOK);
+end;
+
 function InitializeSetup(): Boolean;
 var
   Release: Cardinal;

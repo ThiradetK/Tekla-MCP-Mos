@@ -34,7 +34,7 @@ namespace TeklaMcp.Tekla
             var warn = (JArray)preview["warnings"];
             if (diff > 0) warn.Add("The model has its own version of " + diff + " file(s) (" + string.Join(", ", plan.Where(i => i.Action == "skip_different").Select(i => i.Path).Take(10)) +
                                    "); they are kept, so drawings that use those names use the model's settings.");
-            warn.Add(ReloadNote);
+            if (copy > 0) warn.Add(ReloadNote);
             if (!apply) return preview;
 
             var problems = DrawingTemplate.Copy(dir, modelDir, plan);
@@ -46,11 +46,13 @@ namespace TeklaMcp.Tekla
                             new string[0], Rows(after), mism);
             r["copied"] = new JArray(plan.Where(i => i.Action == "copy").Select(i => i.Path));
             r["skipped_different"] = new JArray(plan.Where(i => i.Action == "skip_different").Select(i => i.Path));
-            r["reload"] = ReloadNote;
+            r["reopen_required"] = copy - problems.Count > 0;
+            if (copy - problems.Count > 0) { r["reload"] = ReloadNote; r["summary"] = (string)r["summary"] + " Reopen the model before making drawings with these settings."; }
             return r;
         }
 
-        private const string ReloadNote = "The model does not need to be reopened: a view settings file copied into the open model was used at once (tested 2026-12-03). Other file types were not tested; reopen the model if one is not used.";
+        private const string ReloadNote = "Reopen the model (save it, close and open it again) before making drawings with these settings: Tekla does not use all settings files copied into a model that is open " +
+                                          "(2026-12-04: a sequence drawing made right after a deploy showed every bar red; after a reopen the same files gave blue + red).";
 
         // ================= T3: full view settings =================
 
@@ -70,15 +72,46 @@ namespace TeklaMcp.Tekla
         internal static JObject RebarShown(TSD.View v)
         {
             var colours = new Dictionary<string, int>(); int n = 0;
-            foreach (var r in Each(v.GetModelObjects()).OfType<TSD.ReinforcementBase>())
+            foreach (var r in Each(v.GetModelObjects()).OfType<TSD.ReinforcementBase>()) { n++; Count(colours, Colour(r)); }
+            return new JObject { ["objects"] = n, ["colours"] = Sorted(colours) };
+        }
+
+        private static string Colour(TSD.ReinforcementBase r)
+        {
+            try { return r.Attributes.VisibleLines.TrueColor.DrawingColorEnum.ToString(); }
+            catch (Exception ex) when (!(ex is OutOfMemoryException)) { return "unreadable: " + ex.GetBaseException().Message; }
+        }
+
+        private static void Count(Dictionary<string, int> d, string k) => d[k] = d.TryGetValue(k, out int n) ? n + 1 : 1;
+        private static JObject Sorted(Dictionary<string, int> d) => new JObject(d.OrderBy(x => x.Key, StringComparer.Ordinal).Select(x => new JProperty(x.Key, x.Value)));
+
+        /// <summary>Line colours of a view's rebar objects by the REBAR_SEQ_NO of their model rebar (0 = not set or no model link).</summary>
+        private static SortedDictionary<int, Dictionary<string, int>> RebarBySeq(TSM.Model m, TSD.View v)
+        {
+            var r = new SortedDictionary<int, Dictionary<string, int>>();
+            foreach (var o in Each(v.GetModelObjects()).OfType<TSD.ReinforcementBase>())
             {
-                n++;
-                string c;
-                try { var tc = r.Attributes.VisibleLines.TrueColor; c = tc.DrawingColorEnum.ToString(); }
-                catch (Exception ex) { c = "unreadable: " + ex.GetBaseException().Message; }
-                colours[c] = colours.TryGetValue(c, out int k) ? k + 1 : 1;
+                int seq = 0; RebarModel(m, o).owner?.GetUserProperty("REBAR_SEQ_NO", ref seq);
+                if (!r.TryGetValue(seq, out var c)) r[seq] = c = new Dictionary<string, int>();
+                Count(c, Colour(o));
             }
-            return new JObject { ["objects"] = n, ["colours"] = new JObject(colours.OrderBy(x => x.Key).Select(x => new JProperty(x.Key, x.Value))) };
+            return r;
+        }
+
+        /// <summary>
+        /// Problems of a step view: rebar of later steps shown, or a colour shared by the current step and earlier steps (the template gives them
+        /// different colours; 2026-12-04 a deploy into the open model gave every bar the same colour until the model was reopened). No colour is fixed here.
+        /// </summary>
+        internal static List<string> StepProblems(string view, int step, IDictionary<int, Dictionary<string, int>> bySeq)
+        {
+            var p = new List<string>();
+            int later = bySeq.Where(kv => kv.Key > step).Sum(kv => kv.Value.Values.Sum());
+            if (later > 0) p.Add("view " + view + " shows " + later + " rebar object(s) of later steps (view filter not applied?)");
+            var cur = bySeq.TryGetValue(step, out var c) ? c.Keys : Enumerable.Empty<string>();
+            var shared = cur.Intersect(bySeq.Where(kv => kv.Key >= 1 && kv.Key < step).SelectMany(kv => kv.Value.Keys)).OrderBy(x => x, StringComparer.Ordinal).ToList();
+            if (shared.Count > 0) p.Add("view " + view + ": step " + step + " and earlier steps share the colour " + string.Join(", ", shared) +
+                                        " (object level settings not applied as in the template; after a template deploy into the open model, reopen the model and make the drawing again)");
+            return p;
         }
 
         // ================= T4: sequence drawing =================
@@ -160,14 +193,18 @@ namespace TeklaMcp.Tekla
                 var row = ViewRow(v); row["step"] = steps[i]; rowsOut.Add(row);
                 int shown = (int)row["rebar_shown"]["objects"], expected = bySeq.Where(kv => kv.Key >= 1 && kv.Key <= steps[i]).Sum(kv => kv.Value);
                 if (expected > 0 && shown == 0) mism.Add("view " + names[i] + " shows no rebar although " + expected + " rebar object(s) have REBAR_SEQ_NO <= " + steps[i] + " (filter not applied?)");
+                var shownBySeq = RebarBySeq(m, v);
+                row["rebar_by_step"] = new JObject(shownBySeq.Select(kv => new JProperty(kv.Key.ToString(Inv), Sorted(kv.Value))));
+                foreach (var x in StepProblems(names[i], steps[i], shownBySeq)) mism.Add(x);
                 if (scale != null && Math.Abs(v.Attributes.Scale - scale.Value) > 1e-6) mism.Add("view " + names[i] + " scale read back 1:" + v.Attributes.Scale);
             }
             if (views.Count != steps.Count) mism.Add("the drawing has " + views.Count + " view(s), expected " + steps.Count);
             var r = Applied("Created sequence drawing " + id + " with " + rowsOut.Count + " step view(s).", new[] { id }, rowsOut, mism);
             r["drawing"] = Row(d2, Active(dh));
             r["removed_default_views"] = removed;
-            r["note"] = "rebar_shown counts rebar drawing objects (a rebar set can be one object) and their line colours; the filter and object level settings themselves cannot be read through the API.";
-            return r;
+            r["note"] = "rebar_shown counts rebar drawing objects (a rebar set can be one object) and their line colours; rebar_by_step splits them by the REBAR_SEQ_NO of their model rebar. " +
+                        "The filter and object level settings themselves cannot be read through the API; the check is: no later steps shown, and the current step does not share a colour with earlier steps.";
+            return WithLayout(r, dh, id);
         }
 
         /// <summary>Rebar objects (sets, groups, single bars; not the bars generated by sets) of the cast unit by REBAR_SEQ_NO (0 = not set).</summary>

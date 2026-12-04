@@ -16,6 +16,8 @@
   <ItemGroup>
     <!-- Drawing templates for tekla_deploy_drawing_template (installed next to the exe). -->
     <None Include="..\..\templates\drawing\**\*" Link="templates\drawing\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Thai rebar grades SD40 / SR24 for the rebar-grades command line (installer task). -->
+    <None Include="..\..\templates\catalog\*" Link="templates\catalog\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />

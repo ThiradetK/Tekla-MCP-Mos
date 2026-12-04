@@ -3,7 +3,7 @@
 เชื่อม **Claude Desktop** และ **Claude Code** เข้ากับ **Tekla Structures 2026** ผ่าน Tekla Open API
 ให้ Claude ค้นหา อ่านข้อมูล สรุปปริมาณ ส่งออกตาราง และสร้าง/แก้ไขชิ้นงานในโมเดลได้ โดยทุกคำสั่งที่เปลี่ยนโมเดลต้องให้ผู้ใช้อนุมัติก่อนเสมอ
 
-- 76 tools: อ่านอย่างเดียว 29 ตัว (รวม validate, clash check, รายการ drawing, export IFC/NC/SKP/PDF/DWG/DXF), เปลี่ยนโมเดล/drawing 47 ตัว (รวมติดตั้ง drawing template และสร้าง drawing ลำดับผูกเหล็ก) รวม `tekla_batch_execute` (รายละเอียดใน [TOOLS.md](TOOLS.md))
+- 79 tools: อ่านอย่างเดียว 30 ตัว (รวม validate, clash check, รายการ drawing, export IFC/NC/SKP/PDF/DWG/DXF/PNG, จับภาพ model view), เปลี่ยนโมเดล/drawing 49 ตัว (รวมติดตั้ง drawing template และสร้าง drawing ลำดับผูกเหล็ก) รวม `tekla_batch_execute` (รายละเอียดใน [TOOLS.md](TOOLS.md))
 - กฎความปลอดภัย: [SAFETY.md](SAFETY.md)
 - หน่วย: ความยาว mm, น้ำหนัก kg, มุม องศา; พิกัดเป็น global เสมอ
 
@@ -27,7 +27,13 @@
    - ☑ **Register with Claude Desktop** (ค่าเริ่มต้น)
    - ☐ **Register with Claude Code** ต้องมีคำสั่ง `claude` ในเครื่อง
    - ☐ **Read-only mode** ปิดทุก tool ที่เปลี่ยนโมเดล
-4. ติดตั้งแบบรายผู้ใช้ ไม่ต้องใช้สิทธิ์ admin ไฟล์อยู่ที่ `%LOCALAPPDATA%\Programs\TeklaMcp\`
+   - ☑ **Add the Thai rebar grades SD40 and SR24** (ค่าเริ่มต้น) เพิ่มเหล็ก SR24 (RB6–RB25) และ SD40 (DB10–DB32) แบบ main และ tie/stirrup รวม 26 แถว ลงใน rebar catalog ของ SE_Asia (`C:\ProgramData\Trimble\Tekla Structures\2026.0\Environments\SE_Asia\General\profil\rebar_database.inp`)
+     - เพิ่มเฉพาะแถวที่ยังไม่มี (เทียบเกรด + ขนาด + usage) แถวที่มีอยู่แล้วแต่ค่าต่างกันจะไม่ถูกแก้
+     - ไฟล์นี้เป็นของ Tekla (ผู้ใช้ทั่วไปอ่านได้อย่างเดียว) จึงขึ้นหน้าต่าง UAC ขอสิทธิ์ admin เฉพาะเมื่อต้องเพิ่มแถว ถ้ามีครบแล้วจะไม่ถาม
+     - สำรองไฟล์เดิมไว้ข้างกันเป็น `rebar_database.inp.TeklaMcp-backup-<วันเวลา>`
+     - ถ้าไม่ได้สิทธิ์ admin จะแจ้งให้รันคำสั่ง `--rebar-grades add` เองภายหลัง
+     - ต้องปิดแล้วเปิด Tekla ใหม่ catalog ใหม่จึงจะถูกโหลด
+4. ติดตั้งแบบรายผู้ใช้ ไม่ต้องใช้สิทธิ์ admin (ยกเว้นตัวเลือกเหล็ก SD40 / SR24 ข้างบน) ไฟล์อยู่ที่ `%LOCALAPPDATA%\Programs\TeklaMcp\`
 5. **Quit Claude Desktop จากไอคอนใน tray** แล้วเปิดใหม่ (แค่ปิดหน้าต่างไม่พอ)
 
 ตอนลงทะเบียน โปรแกรมจะสำรองไฟล์ `claude_desktop_config.json` เดิมไว้เป็น `claude_desktop_config.json.bak-<วันเวลา>` และเพิ่มเฉพาะ entry `tekla` ส่วน MCP server อื่นยังอยู่ครบ
@@ -61,6 +67,8 @@
 - "เปลี่ยน class ของชิ้นที่เลือกเป็น 5"
 - "ลบชิ้นที่เลือก" → preview จะแสดงรายการทุกชิ้นที่จะถูกลบ รวม bolt/weld/rebar ที่ติดอยู่
 - "save โมเดล"
+- "ทำ drawing ลำดับผูกเหล็กของฐาน F1 พร้อม front view, รูปตัดที่ x = 6000, มิติความกว้าง และ mark เหล็กทุกชุดในรูปตัด" → Claude รวมเป็น `tekla_batch_execute` ชุดเดียว (preview + อนุมัติครั้งเดียว)
+- "ใส่เหล็ก U ให้ฐานรากที่เลือกทุกตัว" → `tekla_create_footing_rebar` กับ `father_part_guids` (สูงสุด 50 ฐานต่อคำสั่ง)
 
 ## การอนุมัติก่อนเปลี่ยนโมเดล
 
@@ -106,7 +114,11 @@
 | `TeklaMcp.exe --register desktop\|code\|all` | ลงทะเบียน server `tekla` กับ Claude Desktop / Claude Code |
 | `TeklaMcp.exe --unregister desktop\|code\|all` | เอา entry ออก |
 | `TeklaMcp.exe --readonly on\|off` | เปิด/ปิดโหมดอ่านอย่างเดียว |
-| `TeklaMcp.exe --doctor` | ตรวจปัญหา |
+| `TeklaMcp.exe --doctor` | ตรวจปัญหา (รวมว่ามีเหล็ก SD40 / SR24 ใน catalog ของ SE_Asia ครบไหม) |
+| `TeklaMcp.exe --rebar-grades check` | ตรวจว่าใน rebar catalog ของ SE_Asia มีเหล็ก SD40 / SR24 ครบ 26 แถวไหม (exit code 0 = ครบ, 3 = ขาด) |
+| `TeklaMcp.exe --rebar-grades add` | เพิ่มแถวที่ขาด (ต้องเปิด terminal แบบ Run as administrator) สำรองไฟล์เดิมก่อนเขียน ตรวจซ้ำหลังเขียน |
+
+แถวเหล็กไทยอยู่ในไฟล์ `templates\catalog\rebar_th_sd40_sr24.inp` ข้าง exe (คัดลอกจาก catalog ของผู้ใช้ 2026-12-04, รัศมีดัด main 12d, tie/stirrup 2d) Tekla ใช้ `rebar_database.inp` ไฟล์แรกที่เจอตามลำดับ โฟลเดอร์โมเดล → `XS_PROJECT` → `XS_FIRM` → `XS_PROFDB` โมเดลที่มีไฟล์ของตัวเองจึงไม่เห็นแถวที่เพิ่มใน SE_Asia
 
 Claude Code ลงทะเบียนแบบ user scope (`claude mcp add --scope user tekla -- "<path>\TeklaMcp.exe"`)
 
@@ -120,6 +132,7 @@ Claude Code ลงทะเบียนแบบ user scope (`claude mcp add --s
 Settings → Apps → Installed apps → **Tekla MCP Server** → Uninstall
 จะเอา entry `tekla` ออกจาก Claude Desktop (เฉพาะ entry ที่ชี้มาที่ตัวที่ติดตั้งนี้) และ Claude Code (user scope)
 ไฟล์ settings และ log ใน `%LOCALAPPDATA%\TeklaMcp\` ยังเก็บไว้ ลบเองได้
+แถวเหล็ก SD40 / SR24 ที่เพิ่มใน catalog ของ SE_Asia ไม่ถูกลบ (โมเดลอาจใช้อยู่) ถ้าต้องการเอาออก ให้คืนไฟล์จาก `rebar_database.inp.TeklaMcp-backup-<วันเวลา>`
 
 ## แก้ปัญหา
 
@@ -143,6 +156,13 @@ Settings → Apps → Installed apps → **Tekla MCP Server** → Uninstall
 - Drawing ไม่มี GUID ใน Open API จึงอ้างด้วย `drawing_id` = "ชนิด|mark|เวลาสร้าง" จาก `tekla_list_drawings`
 - ถ้าสร้าง view โดยส่งชื่อ view settings ให้ Open API ไปพร้อมกัน view จะไม่ได้ view filter และ object level settings ไปด้วย โปรแกรมจึงสร้าง view ก่อน แล้วค่อยโหลด settings ใส่ view นั้น (`tekla_create_drawing_view`, `tekla_modify_drawing_view`, `tekla_create_sequence_drawing`) API อ่านค่า filter กลับมาไม่ได้ ผลลัพธ์จึงแสดงแค่จำนวนเหล็กในแต่ละ view และสีของเหล็ก (`rebar_shown`)
 - `tekla_deploy_drawing_template` คัดลอก drawing template ที่มากับโปรแกรม (`templates\drawing\<ชื่อ>`) ลงโฟลเดอร์ `attributes` และ `templates` ของโมเดล ไฟล์ที่มีอยู่แล้วจะถูกข้าม ไม่เขียนทับ รายละเอียดของ template `REBAR_sequence` อยู่ใน `templates\drawing\REBAR_sequence\README.md`
+  - ⚠️ ถ้าคัดลอกไฟล์ลงโมเดลที่เปิดอยู่ Tekla จะยังไม่ใช้ไฟล์ทั้งหมดจนกว่าจะเปิดโมเดลใหม่ (save → ปิด → เปิด) ทดสอบ 2026-12-04: drawing ที่ทำทันทีหลัง deploy ได้เหล็กแดงทุกเส้น หลังเปิดโมเดลใหม่ได้น้ำเงิน + แดง ผล apply จึงมี `reopen_required`
+  - `tekla_create_sequence_drawing` ตรวจสีเหล็กตามลำดับ (`rebar_by_step`): ถ้า view ของขั้น N แสดงเหล็กขั้นหลัง หรือเหล็กขั้นปัจจุบันกับขั้นก่อนหน้ามีสีเดียวกัน จะรายงานเป็น mismatch (มักเกิดเพราะยังไม่ได้เปิดโมเดลใหม่หลัง deploy)
+- ขนาด view และการวาง view: Tekla ให้ขนาดจริงของ view เฉพาะตอน drawing เปิดอยู่ โปรแกรมจึงเปิด drawing แบบไม่แสดงบนจอเพื่ออ่าน (ใช้เวลาเพิ่มราว 1–4 วินาที) แล้วปิดโดยไม่ save ผลอยู่ใน `width_mm`, `height_mm`, `frame_mm` และ `layout` (`tekla_get_drawing`, `tekla_get_drawing_objects`, สร้าง/แก้ view, จัด view, ใส่ mark อัตโนมัติ) `layout.warnings` เตือน view ที่ซ้อนกันหรือล้นแผ่น
+  - ตาราง layout (เช่น REBAR BENDING SCHEDULE) ไม่มีใน Open API (ไม่มี class ของตาราง มีแค่ `LayoutAttributes.InternalTableLayoutId`) จึงตรวจ view ที่ทับตารางไม่ได้ ต้องดูจากภาพ (`tekla_export_drawings format: "png"`)
+- `tekla_add_drawing_marks` ไม่ส่งจุด + `unmarked_rebar: true`: ใส่ mark ให้เหล็กทุกชุดใน view ที่ยังไม่มี mark (สูงสุด 100) เส้นชี้เริ่มที่เหล็กเส้นกลางที่อยู่ใน view; Tekla บอกขนาด mark ได้หลังใส่แล้วเท่านั้น โปรแกรมจึงใส่ mark ก่อน อ่านขนาดจริง แล้วย้ายไปเรียงเป็นแถวตั้งข้างกรอบ view (`mark_side` right/left, ห่างกัน `mark_gap_mm` มม. บนกระดาษ ค่าเริ่มต้น 5) เรียงบนลงล่างตามความสูงของจุดเริ่มเส้นชี้ เส้นชี้จึงไม่ตัดกันในกรณีทั่วไป mark ที่มีรูปดัดเหล็กใหญ่ (ราว 53 x 30 มม. บนกระดาษ) แถวจึงอาจยาวเกิน view และทับ view อื่น ซึ่งจะอยู่ใน `layout.warnings`
+  - mark ว่าง (ไม่มีข้อความ เช่น MOS-None ของขั้นก่อนใน view ลำดับ หรือ mark เริ่มต้นของ front view) ไม่นับเป็น mark: `tekla_check_drawing_marks` แยกเป็น `only_empty_marks` / `empty_marks` และ `tekla_add_drawing_marks` ข้ามชิ้นเหล่านี้ เว้นแต่ส่ง `mark_empty_marked: true`
+- front view ของ cast unit อาจหมุน (ฐานรากแสดงแกน z ตามแนวนอน) จึงควรส่งตำแหน่งเป็นพิกัดโมเดล: `start_model_mm` / `end_model_mm` ของรูปตัดใน `tekla_create_drawing_view`, `points_model_mm` และ `direction_model` ใน `tekla_add_drawing_dimensions` (ทิศที่ขนานกับแนวจุดวัดจะถูกปฏิเสธตั้งแต่ preview)
 - เมื่อ Tekla ไม่ยอมสร้าง drawing จะไม่บอกเหตุผล `tekla_create_drawing` จึงแสดง drawing ที่มีอยู่แล้วซึ่งเป็นชนิดเดียวกันและ mark เดียวกัน (เช่น drawing ที่มีสถานะ `DrawingWasCloned`) ว่าเป็นสาเหตุที่เป็นไปได้ แต่เป็นการเดา
 - `tekla_run_numbering` ไม่มี API ตรง จึงเขียน macro ชั่วคราวลงโฟลเดอร์ `XS_MACRO_DIRECTORY\modeling` แล้วลบทิ้งหลังรัน
 - Export IFC (2x3 / 4 / 4.3) และ NC (DSTV) เขียนลงโฟลเดอร์ใหม่ใน `exportDir` หรือ `output_dir` ทุกครั้ง (ไม่เขียนทับ)
@@ -165,6 +185,7 @@ Settings → Apps → Installed apps → **Tekla MCP Server** → Uninstall
 - `tekla_capture_model_view` จับภาพ view ของโมเดลที่เปิดอยู่บนจอ (มุมมองและ zoom ตามที่ผู้ใช้ตั้งไว้) แล้วส่งภาพกลับให้ Claude ไม่มี Open API จึงใช้การจับภาพหน้าต่างของ Windows; หน้าต่าง Tekla ต้องไม่ถูกย่อ ไม่แก้อะไรใน Tekla; `folder_name` บันทึก PNG ลงโฟลเดอร์ใหม่ด้วย
 - `tekla_batch_execute`: รวมคำสั่งแก้โมเดลได้ถึง 100 ขั้นใน preview + อนุมัติครั้งเดียว ขั้นหลังอ้าง object ที่ขั้นก่อนสร้างได้ด้วย `{{stepN.guid}}` หรือ `{{stepN.guids[K]}}` (ขั้นที่อ้างจะถูกตรวจแค่ argument ตอน preview และตรวจเต็มตอน apply) ถ้าขั้นใดล้มตอน apply จะหยุดทันที ขั้นที่ทำไปแล้วไม่ถูก undo
   - preview แบบสั้นเป็นค่าเริ่มต้น: นับของที่จะสร้างตาม tool / ชนิด / ชื่อ และยังแสดงทุกชิ้นที่จะถูกลบ (รวมของที่ติดอยู่) ใส่ `detail: true` ถ้าต้องการ preview เต็มของทุกขั้น (ค่า `detail` ตอน apply ต้องเหมือนตอน preview)
+  - ขั้นแก้ drawing ใส่ใน batch ได้: สร้าง drawing / sequence drawing, สร้างและแก้ view (ลบ view ไม่ได้), มิติ, mark, แก้ object ใน drawing, จัด view (ลบ drawing และลบ object ใน drawing ใส่ไม่ได้) ขั้นหลังอ้าง `{{stepN.drawing_id}}` และ `{{stepN.view_key}}` ได้
 - Rebar set (`tekla_create_rebar` kind=set) ตรวจหลัง apply จากรูปเหล็กจริงเทียบกับ solid ของชิ้นแม่: cover แบบมีเครื่องหมาย (ด้านข้างและขาขอ = ระยะ − รัศมีเหล็ก, ปลายเหล็กตรง = ระยะปลายถึงผิว) ต่ำกว่า cover ที่สั่ง หรือมีจุดอยู่นอกทุกชิ้น → `verification.ok` = false (`geometry_check` บอกจุดและหน้าที่ต่ำสุด) `tekla_create_rebar_end_detail` ตรวจแบบเดียวกันหลัง apply
   - `end_cover` (`start_mm`, `end_mm`, `start_type`/`end_type` = `bar_end` | `hook_leg`) ใช้ได้กับ set ที่มี leg face เดียว: โปรแกรมเลื่อนขอบ contour เป็น ผิว − cover (ปลายตรง) หรือ ผิว − (cover + d/2) (ขาขอที่จะใส่ภายหลัง) d = เส้นผ่านศูนย์กลางจริงจาก catalog; รองรับเฉพาะชิ้นที่ปลายตั้งฉากกับเหล็ก
   - preview ทำนายจำนวนเหล็กของ zone `target` (zone เดียว 100 % relative, offset exact) และเตือนเมื่อระยะจริงมากกว่าที่สั่ง (Tekla เพิ่มช่องเมื่อเศษของ span/s ≥ 0.1) และเตือนเมื่อปลอกงอไม่ได้ (W < 2R + d)

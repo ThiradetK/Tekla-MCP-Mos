@@ -14,11 +14,13 @@ namespace TeklaMcp.Tools.Modify
         private readonly TeklaWorker _worker;
         private readonly string _action;
         private readonly Func<JObject, JObject> _map;
+        private readonly Func<JObject, TimeSpan?> _timeout;
 
+        /// <param name="timeout">Time limit for one call from its arguments (null = the settings timeout), for tools whose work grows with the request.</param>
         public WorkerWriteTool(TeklaWorker worker, string name, string title, string description, ToolLevel level,
-                               JObject properties, string[] required, string action, Func<JObject, JObject> map = null)
+                               JObject properties, string[] required, string action, Func<JObject, JObject> map = null, Func<JObject, TimeSpan?> timeout = null)
         {
-            _worker = worker; Name = name; Title = title; Level = level; _action = action; _map = map ?? (a => a);
+            _worker = worker; Name = name; Title = title; Level = level; _action = action; _map = map ?? (a => a); _timeout = timeout ?? (a => null);
             Description = description + WriteTools.TwoStep + (level == ToolLevel.Destructive ? " The preview lists every object that will be deleted." : "");
             InputSchema = S.ForWrite(properties, required);
         }
@@ -38,7 +40,7 @@ namespace TeklaMcp.Tools.Modify
             p.Remove(S.ModeProperty); p.Remove(S.TokenProperty);
             var req = new JObject { ["action"] = _action, ["mode"] = mode, ["params"] = _map(p) };
             // A model-changing call must never be re-sent automatically after a worker restart.
-            JObject r = _worker.Call("write", req, retryOnReset: mode != "apply");
+            JObject r = _worker.Call("write", req, retryOnReset: mode != "apply", timeout: _timeout(p));
             return ToolResult.Ok((string)r["summary"] ?? _action, r);
         }
     }
@@ -322,10 +324,13 @@ namespace TeklaMcp.Tools.Modify
                 "Outer layer cover = cover_mm, inner layer = cover_mm + d (actual diameter); outer_direction gives the bar direction of the outer layers. " +
                 "Leg face on the bottom/top surface, contour along the bars = surface ± (c + d/2), across = the full part; guideline from surface + (c + d/2) to surface − (c + d/2), offsets 0. " +
                 "Hook lengths: bottom = (Zt − c) − (z + R + d/2), top = (z − R − d/2) − (Zb + c), z = layer centre. The preview lists the expected clashes (top and bottom legs in the same lines, bends on edge bars). " +
-                "Cover, R, spacing, modifier inset and outer direction come only from the caller. Apply stops at the first failed step and lists what was created; every bar is checked for cover ≥ cover_mm.",
+                "Cover, R, spacing, modifier inset and outer direction come only from the caller. Apply stops at the first failed step and lists what was created; every bar is checked for cover ≥ cover_mm. " +
+                "father_part_guids gives several footings with the same rebar in one call (1-" + TeklaRebar.MaxFootings + "): every footing is checked before anything is created, they are done in order, " +
+                "and apply stops at the first footing with a failed step or a read-back mismatch (the footings after it are listed as not done).",
                 ToolLevel.Write, new JObject
                 {
-                    ["father_part_guid"] = S.String("Concrete footing GUID (box-shaped, faces square to the global axes; other materials are refused)."),
+                    ["father_part_guid"] = S.String("Concrete footing GUID (box-shaped, faces square to the global axes; other materials are refused). Give this or father_part_guids."),
+                    ["father_part_guids"] = S.Array(S.String("GUID"), "Several footings, same rebar in each (1-" + TeklaRebar.MaxFootings + "); not with father_part_guid."),
                     ["grade"] = S.String("Rebar grade, e.g. \"SD40\"."), ["size"] = S.String("Rebar size, e.g. \"20\"."),
                     ["usage"] = S.String("Catalog row for the set bend radius: tie_stirrup (default) or main.", new[] { "tie_stirrup", "main" }),
                     ["cover_mm"] = S.Number("Cover c, mm (outer layers c, inner layers c + d; hook leg ends c).", 0),
@@ -337,8 +342,10 @@ namespace TeklaMcp.Tools.Modify
                     ["min_hook_length_mm"] = S.Number("Optional: preview warns when a layer's hook leg (straight part after the bend) is shorter than this, mm. No default (the value comes from the caller's standard).", 0.1),
                     ["name"] = S.String("Rebar name. Default: from settings.json rebarNameByGradePrefix, else empty."), ["class"] = S.Integer("Class number.", 0)
                 },
-                new[] { "father_part_guid", "grade", "size", "cover_mm", "outer_direction", "spacing_mm", "hook_radius_mm", "modifier_inset_mm" }, "create_footing_rebar",
-                a => RebarNames.Apply(a, settings?.RebarNameByGradePrefix));
+                new[] { "grade", "size", "cover_mm", "outer_direction", "spacing_mm", "hook_radius_mm", "modifier_inset_mm" }, "create_footing_rebar",
+                a => RebarNames.Apply(a, settings?.RebarNameByGradePrefix),
+                // one footing took 1.9 s (Phase 19); the settings timeout is kept for a few footings
+                a => a["father_part_guids"] is JArray g && g.Count > 5 ? TimeSpan.FromSeconds(30 + 6 * g.Count) : (TimeSpan?)null);
 
             yield return new WorkerWriteTool(w, "tekla_create_rebar_mesh", "Create rebar mesh",
                 "Create a reinforcement mesh in a concrete part. catalog_name = a mesh from the mesh catalog (tekla_list_catalog kind=mesh; grade, sizes and spacings come from it), " +

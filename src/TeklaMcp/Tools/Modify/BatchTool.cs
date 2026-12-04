@@ -28,10 +28,14 @@ namespace TeklaMcp.Tools.Modify
             "tekla_create_rebar_set_addition", "tekla_create_rebar_mesh", "tekla_create_rebar_splice", "tekla_create_polybeam", "tekla_create_cut", "tekla_create_fitting", "tekla_create_edge_chamfer", "tekla_create_component", "tekla_create_grid", "tekla_copy_objects"
         };
 
+        // Speed-up report item 3: steps whose result names a NEW drawing ({{stepN.drawing_id}} = its first affected id) or view ({{stepN.view_key}}).
+        internal static readonly HashSet<string> DrawingCreatingTools = new HashSet<string> { "tekla_create_drawing", "tekla_create_sequence_drawing" };
+        internal const string ViewCreatingTool = "tekla_create_drawing_view";
+
         // Steps that act on the objects listed in "guids".
         private static readonly HashSet<string> ActOnGuids = new HashSet<string>
         { "tekla_modify_objects", "tekla_move_objects", "tekla_copy_objects", "tekla_transform_objects", "tekla_delete_objects" };
-        private static readonly Regex Ref = new Regex(@"^\{\{step(\d+)\.(guid|guids\[(\d+)\])\}\}$", RegexOptions.Compiled);
+        private static readonly Regex Ref = new Regex(@"^\{\{step(\d+)\.(guid|guids\[(\d+)\]|drawing_id|view_key)\}\}$", RegexOptions.Compiled);
         private readonly Dictionary<string, IWriteTool> _tools;
 
         public BatchTool(IEnumerable<IWriteTool> stepTools)
@@ -45,7 +49,8 @@ namespace TeklaMcp.Tools.Modify
                     // Free-form here: each step's args are validated against that step tool's own schema.
                     ["args"] = new JObject { ["type"] = "object", ["description"] = "Arguments of the step tool, without mode/confirm_token." }
                 }, "tool", "args"), "1-" + MaxSteps + " steps, run in order. args are that tool's arguments without mode/confirm_token. " +
-                    "A GUID argument may be \"{{stepN.guid}}\" or \"{{stepN.guids[K]}}\" to use what step N (1-based, earlier) created."),
+                    "A GUID argument may be \"{{stepN.guid}}\" or \"{{stepN.guids[K]}}\" to use what step N (1-based, earlier) created; " +
+                    "a drawing_id \"{{stepN.drawing_id}}\" (step N created a drawing), a view key \"{{stepN.view_key}}\" (step N created a view)."),
                 ["detail"] = S.Boolean("Preview only: true returns every step's full preview and every planned object. Default false: a short summary " +
                     "(objects to create counted by tool, type and name; every object to delete is still listed).")
             }, "steps");
@@ -54,8 +59,10 @@ namespace TeklaMcp.Tools.Modify
         public string Name => "tekla_batch_execute";
         public string Title => "Batch of model changes";
         public string Description =>
-            "Run up to " + MaxSteps + " model write steps (create beam/column/plate/bolts/weld/rebar/grid, assemblies, modify, move, copy, delete) " +
-            "with ONE preview and ONE confirm_token. Later steps can use objects created by earlier steps via \"{{stepN.guid}}\" / \"{{stepN.guids[K]}}\"; " +
+            "Run up to " + MaxSteps + " write steps (model: create beam/column/plate/bolts/weld/rebar/grid, assemblies, modify, move, copy, delete; " +
+            "drawings: create drawing / sequence drawing, add views, move/scale views or load view settings (not delete), dimensions, marks, modify drawing objects, arrange) " +
+            "with ONE preview and ONE confirm_token. Later steps can use what earlier steps created via \"{{stepN.guid}}\" / \"{{stepN.guids[K]}}\", \"{{stepN.drawing_id}}\" and \"{{stepN.view_key}}\" " +
+            "(e.g. a sequence drawing, a front view, a section from it and its dimensions in one call: give the section cut and dimension points in model coordinates); " +
             "such steps are only argument-checked in the preview (marked deferred). Apply runs the steps in order and STOPS at the first error or " +
             "read-back mismatch; completed steps stay (no undo). Treated as DESTRUCTIVE: the preview lists every step and every object to be deleted." +
             WriteTools.TwoStep;
@@ -180,12 +187,13 @@ namespace TeklaMcp.Tools.Modify
 
             var done = new JArray();
             var created = new List<JArray>();          // affected GUIDs per step (index = step - 1)
+            var results = new List<JObject>();         // result data per step, for {{stepN.view_key}}
             var affected = new JArray();
             for (int i = 0; i < steps.Count; i++)
             {
                 var (toolName, rawArgs) = steps[i];
                 JObject stepArgs;
-                try { stepArgs = (JObject)Resolve(rawArgs, created); }
+                try { stepArgs = (JObject)Resolve(rawArgs, created, results); }
                 catch (ArgumentException ex) { return Stopped(i, toolName, "reference_error", ex.Message, done, affected, steps.Count); }
 
                 ToolResult r;
@@ -194,7 +202,7 @@ namespace TeklaMcp.Tools.Modify
                 if (r.IsError) return Stopped(i, toolName, (string)r.Data["error"]?["code"] ?? "tekla_error", (string)r.Data["error"]?["message"] ?? r.Summary, done, affected, steps.Count);
 
                 var stepAffected = r.Data["affected"] as JArray ?? new JArray();
-                created.Add(stepAffected);
+                created.Add(stepAffected); results.Add(r.Data);
                 foreach (var g in stepAffected) affected.Add(g.DeepClone());
                 done.Add(new JObject
                 {
@@ -227,10 +235,11 @@ namespace TeklaMcp.Tools.Modify
                 if (name == null || !_tools.TryGetValue(name, out var tool)) { error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + ": tool '" + name + "' is not allowed in a batch."); return list; }
                 var stepArgs = s["args"] as JObject ?? new JObject();
                 if (stepArgs[S.ModeProperty] != null || stepArgs[S.TokenProperty] != null) { error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + ": do not put mode/confirm_token in step args."); return list; }
+                if (name == "tekla_modify_drawing_view" && (bool?)stepArgs["delete"] == true) { error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + ": deleting drawing views is not allowed in a batch (call tekla_modify_drawing_view on its own)."); return list; }
                 var check = (JObject)stepArgs.DeepClone(); check[S.ModeProperty] = "preview";
                 var errs = SchemaValidator.Validate(check, tool.InputSchema);
                 if (errs.Count > 0) { error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + " (" + name + "): " + string.Join("; ", errs)); return list; }
-                List<(string text, int step, int index)> refs;
+                List<(string text, int step, int index, string kind)> refs;
                 try { refs = Refs(stepArgs).ToList(); }
                 catch (ArgumentException ex) { error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + ": " + ex.Message); return list; }
                 foreach (var r in refs)
@@ -241,8 +250,10 @@ namespace TeklaMcp.Tools.Modify
                         return list;
                     }
                     string src = (string)((JObject)arr[r.step - 1])["tool"];
-                    if (!CreatingTools.Contains(src))
-                    { error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + ": " + r.text + " refers to step " + r.step + " (" + src + "), which creates no new objects."); return list; }
+                    string what = r.kind == "drawing_id" ? (DrawingCreatingTools.Contains(src) ? null : "which creates no drawing")
+                        : r.kind == "view_key" ? (src == ViewCreatingTool ? null : "which creates no view")
+                        : CreatingTools.Contains(src) ? null : "which creates no new objects";
+                    if (what != null) { error = ToolResult.Fail("invalid_arguments", "step " + (i + 1) + ": " + r.text + " refers to step " + r.step + " (" + src + "), " + what + "."); return list; }
                 }
                 // A deferred step gets no preview of its own, so it must not also act on existing objects.
                 if (refs.Count > 0 && ActOnGuids.Contains(name) && stepArgs["guids"] is JArray targets &&
@@ -257,19 +268,21 @@ namespace TeklaMcp.Tools.Modify
             return list;
         }
 
-        internal static IEnumerable<(string text, int step, int index)> Refs(JToken t)
+        /// <summary>References in step args; kind = guid, drawing_id or view_key.</summary>
+        internal static IEnumerable<(string text, int step, int index, string kind)> Refs(JToken t)
         {
             if (t is JValue v && v.Type == JTokenType.String)
             {
                 var m = Ref.Match((string)v);
-                if (m.Success) yield return ((string)v, int.Parse(m.Groups[1].Value), m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0);
-                else if (((string)v).Contains("{{")) throw new ArgumentException("Bad reference '" + v + "': use {{stepN.guid}} or {{stepN.guids[K]}}.");
+                if (m.Success) yield return ((string)v, int.Parse(m.Groups[1].Value), m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0,
+                                             m.Groups[2].Value.StartsWith("guid", StringComparison.Ordinal) ? "guid" : m.Groups[2].Value);
+                else if (((string)v).Contains("{{")) throw new ArgumentException("Bad reference '" + v + "': use {{stepN.guid}}, {{stepN.guids[K]}}, {{stepN.drawing_id}} or {{stepN.view_key}}.");
             }
             else foreach (var c in t.Children()) foreach (var r in Refs(c)) yield return r;
         }
 
-        /// <summary>Replaces every reference with the GUID created by the referenced step.</summary>
-        internal static JToken Resolve(JToken t, IList<JArray> created)
+        /// <summary>Replaces every reference with what the referenced step created: GUID or drawing id (affected), view key (result "view_key").</summary>
+        internal static JToken Resolve(JToken t, IList<JArray> created, IList<JObject> results = null)
         {
             if (t is JValue v && v.Type == JTokenType.String)
             {
@@ -277,12 +290,14 @@ namespace TeklaMcp.Tools.Modify
                 if (!m.Success) return v.DeepClone();
                 int step = int.Parse(m.Groups[1].Value), k = m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0;
                 if (step < 1 || step > created.Count) throw new ArgumentException((string)v + ": step " + step + " has not run.");
+                if (m.Groups[2].Value == "view_key")
+                    return new JValue((string)results?[step - 1]?["view_key"] ?? throw new ArgumentException((string)v + ": step " + step + " returned no view_key."));
                 var g = created[step - 1];
                 if (k >= g.Count) throw new ArgumentException((string)v + ": step " + step + " created " + g.Count + " object(s).");
                 return new JValue((string)g[k]);
             }
-            if (t is JArray a) return new JArray(a.Select(x => Resolve(x, created)));
-            if (t is JObject o) { var r = new JObject(); foreach (var p in o.Properties()) r[p.Name] = Resolve(p.Value, created); return r; }
+            if (t is JArray a) return new JArray(a.Select(x => Resolve(x, created, results)));
+            if (t is JObject o) { var r = new JObject(); foreach (var p in o.Properties()) r[p.Name] = Resolve(p.Value, created, results); return r; }
             return t.DeepClone();
         }
 

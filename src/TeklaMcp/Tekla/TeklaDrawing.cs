@@ -64,12 +64,10 @@ namespace TeklaMcp.Tekla
             row["offset"] = offset;
             try
             {
-                var views = new JArray();
-                var en = d.GetSheet().GetAllViews();
-                while (en.MoveNext())
-                    if (en.Current is TSD.View v)
-                        views.Add(new JObject { ["name"] = v.Name, ["view_type"] = v.ViewType.ToString(), ["scale"] = v.Attributes.Scale, ["width_mm"] = Math.Round(v.Width, 1), ["height_mm"] = Math.Round(v.Height, 1) });
-                row["views"] = views;
+                var views = new JArray(Views(Current(dh, d)).Select(ViewRow));
+                var layout = Layout(dh, d);
+                ApplyFrames(views, layout);
+                row["views"] = views; row["layout"] = layout;
             }
             catch (Exception ex) { row["views_error"] = ex.GetBaseException().Message; }
             return row;

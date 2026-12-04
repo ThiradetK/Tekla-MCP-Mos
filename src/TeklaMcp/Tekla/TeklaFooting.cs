@@ -11,7 +11,61 @@ namespace TeklaMcp.Tekla
     /// <summary>C1 (Phase 19): footing U bars = 4 rebar sets (CreateSet) + 8 end detail modifiers (CreateModifier). Geometry in Core/FootingRebar.</summary>
     internal sealed partial class TeklaRebar
     {
+        public const int MaxFootings = 50;
+
+        /// <summary>Speed-up report item 4: father_part_guids = the same footing rebar in several footings, all checked before anything is created.</summary>
         public JObject CreateFooting(TSM.Model m, JObject p, bool apply)
+        {
+            if (p["father_part_guids"] == null) return Footing(m, p, apply);
+            if (p["father_part_guid"] != null) throw W.Invalid("give father_part_guid or father_part_guids, not both.");
+            var guids = (p["father_part_guids"] as JArray)?.Values<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList() ?? new List<string>();
+            if (guids.Count == 0 || guids.Count > MaxFootings) throw W.Invalid("father_part_guids must contain 1-" + MaxFootings + " part GUIDs.");
+            JObject One(string g) { var q = (JObject)p.DeepClone(); q.Remove("father_part_guids"); q["father_part_guid"] = g; return q; }
+            var previews = guids.Select(g =>
+            {
+                try { return Footing(m, One(g), false); }
+                catch (TeklaException e) when (e.Code == "invalid_arguments") { throw W.Invalid("footing " + g + ": " + e.Message + " Nothing was created."); }
+            }).ToList();
+            var warnings = new JArray(previews.SelectMany((x, i) => ((JArray)x["warnings"]).Select(w => (w: (string)w, g: guids[i])))
+                .GroupBy(x => x.w).Select(x => x.Key + (x.Count() == guids.Count ? " (all footings)" : " (footing(s) " + string.Join(", ", x.Select(y => y.g)) + ")")));
+            if (!apply)
+            {
+                var footings = new JArray(previews.Select(x => { var f = (JObject)x.DeepClone(); f.Remove("summary"); f.Remove("applied"); f.Remove("warnings"); return f; }));
+                var pv = W.Preview("Create footing U bars in " + guids.Count + " footing(s): " + guids.Count * 4 + " rebar sets and " + guids.Count * 8 + " end detail modifiers.",
+                                   new JObject { ["father_part_guids"] = new JArray(guids), ["footings"] = footings });
+                foreach (var w in warnings) ((JArray)pv["warnings"]).Add(w);
+                return pv;
+            }
+
+            var created = new JArray(); var objects = new JArray(); var mism = new JArray(); var done = new JArray(); string stopped = null;
+            foreach (var g in guids)
+            {
+                JObject r;
+                try { r = Footing(m, One(g), true); }
+                catch (Exception e) when (!(e is OutOfMemoryException))
+                {
+                    stopped = g + ": " + e.Message; mism.Add("footing " + stopped);
+                    done.Add(new JObject { ["father_part_guid"] = g, ["created"] = 0, ["ok"] = false }); break;
+                }
+                foreach (var a in (JArray)r["affected"]) created.Add(a);
+                foreach (var o in ((JArray)r["objects"]).OfType<JObject>()) { o["father_part_guid"] = g; objects.Add(o); }
+                var bad = (JArray)r["verification"]["mismatches"];
+                foreach (var x in bad) mism.Add("footing " + g + ": " + x);
+                done.Add(new JObject { ["father_part_guid"] = g, ["created"] = ((JArray)r["affected"]).Count, ["ok"] = bad.Count == 0 });
+                // a footing with a mismatch stops the rest: they would get the same rebar
+                if (bad.Count > 0) { stopped = g + " (read-back mismatch)"; break; }
+            }
+            var notDone = new JArray(guids.Skip(done.Count));
+            return new JObject
+            {
+                ["summary"] = (stopped == null ? "Created footing U bars in " + done.Count + " footing(s)." : "STOPPED at footing " + stopped + "; " + done.Count + " footing(s) tried, " + notDone.Count + " not done, " + created.Count + " object(s) created.") +
+                              (mism.Count == 0 ? " Read-back matches the request." : " READ-BACK MISMATCH: " + mism.Count + " issue(s)."),
+                ["applied"] = true, ["affected"] = created, ["objects"] = objects, ["warnings"] = warnings, ["footings"] = done, ["not_done"] = notDone,
+                ["verification"] = new JObject { ["ok"] = mism.Count == 0, ["mismatches"] = mism }
+            };
+        }
+
+        private JObject Footing(TSM.Model m, JObject p, bool apply)
         {
             var father = W.Part(m, (string)p["father_part_guid"], "father_part_guid");
             if (!_query.IsConcrete(father.Material.MaterialString)) throw W.Invalid("father_part_guid must be a concrete part (material " + father.Material.MaterialString + ").");

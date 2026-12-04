@@ -579,3 +579,40 @@ Flow 2 ขั้น:
 3. T2: เปลี่ยนชื่อ `standard.*` ในชุดที่เก็บใน repo หรือยอมรับว่าข้ามไฟล์ เก็บ `new_standard*` (7 ไฟล์) หรือไม่ และตรวจข้อมูลบริษัทใน `company_info` และ `MOS.*` ก่อนขึ้น GitHub
 4. D1: เลือกทางเลือก (a), (b) หรือ (c)
 5. skill `tekla-rc-direct-modeling` อยู่นอก repo จะให้แก้ในที่เดิม หรือเขียนเป็นรายการส่วนที่ควรตัดออกให้ผู้ใช้แก้เอง
+
+## 12. Phase 21: รายงานปรับให้ทำงานเร็วขึ้น (`รายงานปรับ Tekla MCP ให้ทำงานเร็วขึ้น.md`, 2026-12-04)
+
+ผู้ใช้สั่ง 2026-12-04: "ทำสิ่งที่ค้างอยู่ทั้งหมด เพื่อแก้ปัญหาตาม Requirement ทีเดียว" ข้อ 6 และ template `MOS` ทำแล้ว (`d3e29ed`, `0483565`)
+
+### 12.1 Spike S21 (`Probe27`, 2026-12-04, Rebar-from-MCP, drawing ทดสอบของ F1 ลบแล้ว)
+- **ขนาด view:** drawing ปิดอยู่ `Width`/`Height` = 0, `GetAxisAlignedBoundingBox()` = (0,0)..(0,0), `FrameOrigin` = −origin. เปิดแบบไม่แสดง (`SetActiveDrawing(d, false)`) ได้ค่าจริง: 3D view 216.9 x 168.7 mm, กรอบ = origin + FrameOrigin = bounding box (แผ่นงาน). `RestrictionBox` (พิกัด view) อ่านได้ทั้งปิดและเปิด
+- **เวลาเปิด/ปิด:** เปิด 100–230 ms, ปิด (save) 30–37 ms → การเปิด drawing ค้างไว้ข้าม step ของ batch ประหยัดได้ราว 0.25 s ต่อ step จึงไม่ทำ
+- **mark เปล่า:** mark ของ `MOS-None` และ rebar mark ที่ front view ของ "standard" สร้างเอง: `Content.Count` = 0, ตำแหน่ง (0,0), กล่อง 0x0 ทั้งปิดและเปิด; mark `MOS` = 15 element มีข้อความและตำแหน่ง
+- **เหล็กใน view:** `ReinforcementSetGroup.GetModelIdentifiers()` คืน id ของเหล็กเส้นในโมเดล (6 และ 9 เส้น) ทั้งปิดและเปิด. จุดของเหล็กแปลงด้วย `MatrixFactory.ToCoordinateSystem(View.DisplayCoordinateSystem)` ตรงกับจุดเริ่ม leader ของ mark ที่ Tekla วางเอง 0 mm ทุกอัน
+- **mark ทุกชุด:** ใน section view ที่เหล็ก 4 ชุดไม่มี mark: `new Mark(obj)` + `LeaderLinePlacing(จุดบนเหล็ก)` + `InsertionPoint` → Insert true ทั้ง 4, หลัง commit ทุกชุดมี mark, leader และ insertion อ่านกลับตรง
+- **ตาราง layout:** Drawing API ไม่มี class ของตารางใน layout (มีแค่ `LayoutAttributes.InternalTableLayoutId`) → ตรวจ view ทับตารางไม่ได้
+
+### 12.2 งาน
+- ข้อ 5: ขนาด view จริง (เปิด drawing แบบไม่แสดงเพื่ออ่าน แล้วปิดไม่ save) + เตือน view ล้นแผ่นและทับกัน ใน `tekla_get_drawing_objects`, `tekla_get_drawing` และผลของ tool เขียน drawing
+- ข้อ 2: `unmarked_rebar` ใส่ mark ให้เหล็กทุกชุดที่ยังไม่มี mark ที่มองเห็น; จุด leader จากเหล็กในโมเดล; mark เปล่าไม่นับเป็น mark (`tekla_check_drawing_marks` ด้วย); แถว rebar ได้ `model_guid`
+- sequence drawing: ตรวจสีตาม step ของแต่ละชุดเหล็ก (ชุด step ปัจจุบันต้องต่างสีจาก step ก่อน, ไม่มีเหล็ก step หลัง); deploy เตือนให้เปิดโมเดลใหม่
+- ข้อ 4: `father_part_guids` ใน `tekla_create_footing_rebar`
+- ข้อ 3: drawing tools ใน `tekla_batch_execute` (สร้าง drawing/sequence drawing, view, แก้ view ยกเว้นลบ, มิติ, mark, แก้ object, arrange) + `{{stepN.drawing_id}}`, `{{stepN.view_key}}`
+- ข้อ 1: ทำผ่าน batch ข้อ 3 ใน call เดียว (ไม่มี tool ใหม่)
+
+### 12.3 ผล (2026-12-04, dev build, ยังไม่อยู่ใน installer, ยังไม่ commit)
+- 79 tools (ไม่มี tool ใหม่), 225 unit test ผ่าน (`Phase21Tests`); `tests\integration\phase21.ps1 -Apply` ผ่านบน `Rebar-from-MCP` (สั่งรันยาวโดยผู้ใช้ 2026-12-04; drawing ทดสอบและฐาน MCP_P21_FOOTING 2 ตัวลบแล้ว เหลือ 0)
+- batch 6 ขั้น (sequence drawing → front view → section จากพิกัดโมเดล → มิติ 2 เส้น → mark เหล็กในรูปตัด) apply ใน ~11 s ทุกขั้น read-back ตรง
+- **front view ของ cast unit หมุน:** ฐานแสดงแกน z ตามแนวนอน ทิศมิติที่ส่งเป็นพิกัด view จึงขนานกับจุดวัด Tekla ตอบ "Object Modifying failed, you need to specify a legal Object in a legal View and Drawing." → เพิ่ม `start_model_mm`/`end_model_mm`, `points_model_mm`, `direction_model` (แปลงด้วย `DisplayCoordinateSystem`) และปฏิเสธทิศที่ขนานกับจุดวัดตั้งแต่ preview
+- ขนาด view: ทั้ง 4 view มีขนาดจริง; เตือน "3D view 2 ตัวทับกัน 1.9 x 97.1 mm" ตรงกับภาพ
+- **mark:** Tekla ให้ขนาด mark หลัง insert + commit เท่านั้น กล่องอยู่กลางจุด insertion mark ที่มีรูปดัดใหญ่ราว 53 x 30 มม. บนกระดาษ การวางที่ leader + offset (รุ่นแรก) ทับกันและทับ view → apply ใส่ก่อน อ่านขนาด แล้วย้ายเป็นแถวตั้งข้างกรอบ view (`DrawingLayout.Column`, เรียงตามความสูงของ leader, `mark_side`, `mark_gap_mm`) `InsertionPoint` + `Modify` ย้ายได้ leader คงเดิม
+- **กรอบ view (`View.GetAxisAlignedBoundingBox`, แผ่นงาน) = Origin + พิกัด view / scale** และห่างจากของใน view ราว 5 มม. (section: ขอบซ้ายกรอบ 255 = 260 − 5 ที่ x view 0) กรอบรวมเส้นมิติและสัญลักษณ์รูปตัด ซึ่งไม่มีกล่องใน API (รุ่นที่ใช้ solid + กล่อง mark วางแถวทับตัว "A" ของรูปตัด; `SectionMarkBase.LeftPoint/RightPoint` เป็นจุดเริ่มของสัญลักษณ์ ตัวอักษรอยู่นอกจุดนั้น)
+- ตรวจภาพ PNG: front view และ section mark เรียงเป็นแถว ไม่ทับกัน เส้นชี้ไม่ตัดกัน ไม่ทับสัญลักษณ์ "A"
+- ข้อ 4: 2 ฐาน x 12 object ใน ~3.2 s ทุก object บอกฐานของตัวเอง
+- ยังไม่ทดสอบ: mark ฝั่งซ้าย (`mark_side: left`, unit test เท่านั้น), view ที่ไม่มี object อื่นนอกจากเหล็ก, mark มากกว่า 4 ชุด, ผ่าน MCP ของ Claude (ทดสอบผ่าน script กับ dev exe), drawing ของ SSMC_Tekla
+
+### 12.4 เหล็ก SD40 / SR24 สำหรับเครื่องอื่น (ผู้ใช้ขอ 2026-12-04, เลือกข้อ 2: installer เพิ่มลง catalog ของ SE_Asia)
+- ข้อมูล: `templates\catalog\rebar_th_sd40_sr24.inp` คัดลอกบรรทัด 661–687 ของ `rebar_database.inp` ใน SE_Asia ของเครื่องนี้ (SR24 12 แถว, SD40 14 แถว)
+- `TeklaMcp.exe --rebar-grades check|add [file]` (`Core/RebarGrades.cs`): เทียบเกรด + ขนาด + usage เพิ่มเฉพาะแถวที่ขาด สำรองไฟล์ก่อนเขียน อ่านกลับ; ไฟล์ stock เป็นของ SYSTEM จึงต้องใช้สิทธิ์ admin
+- installer: task `rebargrades` (ติ๊กไว้) check ก่อน ขอ UAC เฉพาะเมื่อขาด ไม่ลบแถวตอนถอนการติดตั้ง
+- ยังไม่ทดสอบ: ทาง UAC ของ installer และเครื่องอื่น; โมเดลที่มี `rebar_database.inp` ของตัวเอง (โมเดล/XS_PROJECT/XS_FIRM) ไม่เห็นแถวนี้

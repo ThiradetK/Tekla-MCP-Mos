@@ -39,6 +39,8 @@ namespace TeklaMcp.Core
                         return SetReadOnly(arg == "on", o);
                     case "--doctor":
                         return Doctor(exe, o);
+                    case RebarGrades.Switch:
+                        return RebarGrades.Run(args, exe, o);
                     default:
                         return Usage(o);
                 }
@@ -59,6 +61,7 @@ namespace TeklaMcp.Core
             o.WriteLine("  TeklaMcp.exe --unregister desktop|code|all");
             o.WriteLine("  TeklaMcp.exe --readonly on|off            block / allow all tools that change the model");
             o.WriteLine("  TeklaMcp.exe --doctor                     check Tekla, the API connection and the Claude config");
+            o.WriteLine("  TeklaMcp.exe " + RebarGrades.Switch + " check|add       Thai grades SD40 / SR24 in Tekla's SE_Asia rebar catalog (add: run as administrator)");
             return 2;
         }
 
@@ -235,6 +238,13 @@ namespace TeklaMcp.Core
             var settings = Settings.Load();
             Info("settings: " + Settings.DefaultPath + (File.Exists(Settings.DefaultPath) ? "" : " (not present, defaults)") + "; readOnly=" + settings.ReadOnly.ToString().ToLowerInvariant());
             Info("logs: " + Log.Directory);
+            try
+            {
+                var rg = new StringWriter();
+                RebarGrades.Run(new[] { RebarGrades.Switch, "check" }, exe, rg);
+                foreach (var l in rg.ToString().Split('\n').Where(l => l.Trim().Length > 0)) Info(l.Trim());
+            }
+            catch (Exception ex) { Info("SD40 / SR24 rebar grades: " + ex.Message); }
 
             bool anyDesktop = false;
             foreach (var path in DesktopConfigPaths())

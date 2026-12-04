@@ -47,9 +47,10 @@ namespace TeklaMcp
                 foreach (var t in Tools.Data.DataTools.Create(tekla, settings)) registry.Add(t);
                 var writeTools = Tools.Modify.WriteTools.Create(tekla, settings).ToList();
                 foreach (var t in writeTools) registry.Add(t);
-                registry.Add(new Tools.Modify.BatchTool(Tools.Modify.WriteTools.BatchSteps(writeTools)));
+                var drawingTools = Tools.Drawing.DrawingTools.Create(tekla).ToList();
+                registry.Add(new Tools.Modify.BatchTool(Tools.Modify.WriteTools.BatchSteps(writeTools).Concat(Tools.Drawing.DrawingTools.BatchSteps(drawingTools))));
                 foreach (var t in Tools.Validation.ValidationTools.Create(tekla, settings)) registry.Add(t);
-                foreach (var t in Tools.Drawing.DrawingTools.Create(tekla)) registry.Add(t);
+                foreach (var t in drawingTools) registry.Add(t);
                 foreach (var t in Tools.Export.ExportTools.Create(tekla, settings)) registry.Add(t);
 
                 var gate = new SafetyGate(settings,
