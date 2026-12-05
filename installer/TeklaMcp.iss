@@ -3,7 +3,7 @@
 ; Ships only TeklaMcp and its NuGet dependencies; Tekla/Trimble DLLs come from the local Tekla installation at runtime.
 
 #ifndef AppVersion
-  #define AppVersion "0.4.2"
+  #define AppVersion "0.4.3"
 #endif
 #define BinDir "..\src\TeklaMcp\bin\Release\net48"
 
