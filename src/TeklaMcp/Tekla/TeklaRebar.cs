@@ -86,7 +86,7 @@ namespace TeklaMcp.Tekla
                 s.Select(); foreach (var lf in s.LegFaces) lf.Reversed = !lf.Reversed;
                 bool flipped = s.Modify(); m.CommitChanges(); s.Select();
                 if (flipped && !NoBarInside(s, father)) warnings.Add("Tekla placed the bars on the outer side of the leg face(s), outside the part (seen with a part standing on the face); the leg face side was flipped (reversed) once and the bars are now inside.");
-                else { foreach (var lf in s.LegFaces) lf.Reversed = !lf.Reversed; s.Modify(); m.CommitChanges(); mism.Add("the bars lie outside the father part on the outer side of the leg face(s); flipping the leg face side did not help."); }
+                else { foreach (var lf in s.LegFaces) lf.Reversed = !lf.Reversed; s.Modify(); m.CommitChanges(); warnings.Add("no bar point is inside the father part, and flipping the leg face side did not help, so it was set back; check that the father part is right (the geometry check reports bars outside every part)."); }
             }
             var covers = FixCover(m, s, s, o => ((TSM.RebarSet)o).LegFaces, faces, mism);
             s.Select();

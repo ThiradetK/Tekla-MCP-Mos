@@ -75,11 +75,11 @@ namespace TeklaMcp.Tekla
             {
                 if (part.Identifier.GUID == father.Identifier.GUID) continue;
                 var s = part.GetSolid();
-                if (Math.Abs(s.MinimumPoint.Z - b.Zt) > 1 || s.MaximumPoint.X <= b.X0 || s.MinimumPoint.X >= b.X1 || s.MaximumPoint.Y <= b.Y0 || s.MinimumPoint.Y >= b.Y1) continue;
+                if (!FootingRebar.StandsOnTop(s.MinimumPoint.Z, s.MaximumPoint.Z, b.Zt) || s.MaximumPoint.X <= b.X0 || s.MinimumPoint.X >= b.X1 || s.MaximumPoint.Y <= b.Y0 || s.MinimumPoint.Y >= b.Y1) continue;
                 names.Add(part.Name + " " + part.Identifier.GUID);
             }
             if (names.Count > 0)
-                yield return "part(s) standing on the top face: " + string.Join(", ", names) + ". With a part on the top face Tekla put one top set on the outer side of its leg face (above the footing; Rebar-from-MCP 2026-12-05). " +
+                yield return "part(s) standing on or set into the top face: " + string.Join(", ", names) + ". With a part on the top face Tekla put one top set on the outer side of its leg face (above the footing; Rebar-from-MCP 2026-12-05). " +
                              "Apply checks every set and flips the leg face side when no bar is inside the footing. Starter bars of the pedestal are not created.";
         }
 

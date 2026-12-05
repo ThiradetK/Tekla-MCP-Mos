@@ -82,6 +82,7 @@ namespace TeklaMcp.Tekla
             {
                 var (found, missing) = Fetch(m, a["guids"]);
                 var names = a["report_properties"]?.Values<string>().ToList() ?? new List<string>();
+                var clock = System.Diagnostics.Stopwatch.StartNew();   // from_bars stops after TeklaText.MaxFromBarsSeconds
                 var items = new JArray();
                 foreach (var o in found)
                 {
@@ -91,7 +92,7 @@ namespace TeklaMcp.Tekla
                     var uda = new Hashtable();
                     if (o.GetAllUserProperties(ref uda) && uda.Count > 0)
                         row["user_properties"] = new JObject(uda.Keys.Cast<object>().OrderBy(k => k.ToString()).Select(k => new JProperty(k.ToString(), JToken.FromObject(uda[k] ?? ""))));
-                    if (names.Count > 0) { var rv = ReportValues(o, names); row["report_properties"] = rv; if (FromBars(o, rv) is JObject fb) row["report_properties_from_bars"] = fb; }
+                    if (names.Count > 0) { var rv = ReportValues(o, names); row["report_properties"] = rv; if (FromBars(o, rv, clock) is JObject fb) row["report_properties_from_bars"] = fb; }
                     items.Add(row);
                 }
                 return new JObject { ["items"] = items, ["not_found"] = new JArray(missing) };
@@ -109,7 +110,8 @@ namespace TeklaMcp.Tekla
                 ["guid"] = o.Identifier.GUID.ToString(), ["id"] = o.Identifier.ID, ["type"] = o.GetType().Name,
                 ["values"] = ReportValues(o, names)
             }));
-            foreach (var (o, row) in found.Zip(items.OfType<JObject>(), (o, row) => (o, row))) if (FromBars(o, (JObject)row["values"]) is JObject fb) row["from_bars"] = fb;
+            var clock = System.Diagnostics.Stopwatch.StartNew();   // from_bars stops after TeklaText.MaxFromBarsSeconds
+            foreach (var (o, row) in found.Zip(items.OfType<JObject>(), (o, row) => (o, row))) if (FromBars(o, (JObject)row["values"], clock) is JObject fb) row["from_bars"] = fb;
             return new JObject { ["items"] = items, ["not_found"] = new JArray(missing) };
         }
 
@@ -465,11 +467,15 @@ namespace TeklaMcp.Tekla
 
         /// <summary>Report M-07: a rebar set gives no value for many report properties (COG_Z read null); those are read from its bars:
         /// numbers as min / max / mean / sum over the bars, texts as their distinct values. Null when nothing is missing or o is no rebar set.</summary>
-        private static JObject FromBars(TSM.ModelObject o, JObject values)
+        /// <param name="clock">started with the call; sets are skipped once it passes TeklaText.MaxFromBarsSeconds (SSMC_Tekla 2026-12-06: 500 sets with 4162 bars took 33 s for 2 properties, so a bar count limit would not keep the call within the time limit).</param>
+        private static JObject FromBars(TSM.ModelObject o, JObject values, System.Diagnostics.Stopwatch clock)
         {
             var missing = values.Properties().Where(p => p.Value.Type == JTokenType.Null).Select(p => p.Name).ToList();
             if (!(o is TSM.RebarSet set) || missing.Count == 0) return null;
-            var bars = Each(set.GetReinforcements()).OfType<TSM.Reinforcement>().Select(b => ReportValues(b, missing)).ToList();
+            if (clock.Elapsed.TotalSeconds > TeklaText.MaxFromBarsSeconds) return new JObject { ["skipped"] = "not read: this call already took " + Math.Round(clock.Elapsed.TotalSeconds) + " s (from_bars stops after " + TeklaText.MaxFromBarsSeconds + " s so the call ends within the time limit); ask for fewer objects" };
+            var children = Each(set.GetReinforcements()).OfType<TSM.Reinforcement>().ToList();
+            var bars = children.Select(b => ReportValues(b, missing)).ToList();
+            double[] centroid = null; bool centroidRead = false;
             var r = new JObject();
             foreach (var n in missing)
             {
@@ -477,7 +483,8 @@ namespace TeklaMcp.Tekla
                 int axis = Array.IndexOf(new[] { "COG_X", "COG_Y", "COG_Z" }, n.ToUpperInvariant());
                 if (vals.Count == 0 && axis >= 0)   // the bars have no COG either (Rebar-from-MCP, 2026-12-05): computed from their centre lines
                 {
-                    var c = TeklaRebar.SetCentroid(set);
+                    if (!centroidRead) { centroid = TeklaRebar.SetCentroid(set); centroidRead = true; }
+                    var c = centroid;
                     if (c != null) r[n] = new JObject { ["computed_mm"] = Math.Round(c[axis], 1), ["method"] = "length-weighted centre of the bar centre lines with hooks (bends as corners); Tekla gives no COG for rebar sets or their bars" };
                     continue;
                 }

@@ -707,13 +707,14 @@ namespace TeklaMcp.Tekla
             var d2 = After(dh, id); var rows = new JArray();
             var after = AllObjects(d2).ToList();
             var fresh = NewIndexes(beforeKeys, after.Select(x => x.key)).Select(i => after[i].key).ToList();
+            var plannedMoves = new HashSet<string>(changes.OfType<JObject>().Where(c => c["point_mm"] != null).Select(MovedKey));
             foreach (var c in changes.OfType<JObject>())
             {
                 string key = c["point_mm"] != null ? MovedKey(c) : (string)c["object_id"];
                 var hit = after.Where(x => x.key == key).ToList();
                 if (hit.Count != 1)
                 {
-                    string moved = c["point_mm"] != null ? MovedElsewhere(key, fresh) : null;
+                    string moved = c["point_mm"] != null ? MovedElsewhere(key, fresh, plannedMoves) : null;
                     mism.Add(key + " not found after apply" + (moved != null ? "; Tekla placed it at " + moved + " (its id now)" : ""));
                     if (moved != null) { var o2 = after.First(x => x.key == moved).o; rows.Add(ObjRow(null, o2, moved, ObjKind(o2))); }
                     continue;
@@ -732,11 +733,12 @@ namespace TeklaMcp.Tekla
             return key.Substring(0, key.LastIndexOf('@') + 1) + R((double)to[0]) + "," + R((double)to[1]);
         }
 
-        /// <summary>The one new id with the view and kind of a moved object that is not at its planned id (Tekla placed it elsewhere, report D-10), else null.</summary>
-        internal static string MovedElsewhere(string plannedKey, IEnumerable<string> newKeys)
+        /// <summary>The one new id with the view and kind of a moved object that is not at its planned id (Tekla placed it elsewhere, report D-10), else null.
+        /// Planned ids of all moves in the call are left out: another object that landed where planned is not this one.</summary>
+        internal static string MovedElsewhere(string plannedKey, IEnumerable<string> newKeys, ICollection<string> plannedKeys)
         {
             string prefix = plannedKey.Substring(0, plannedKey.LastIndexOf('@') + 1);
-            var hit = newKeys.Where(k => k != plannedKey && k.StartsWith(prefix, StringComparison.Ordinal)).Distinct().ToList();
+            var hit = newKeys.Where(k => k != plannedKey && !plannedKeys.Contains(k) && k.StartsWith(prefix, StringComparison.Ordinal)).Distinct().ToList();
             return hit.Count == 1 ? hit[0] : null;
         }
 
@@ -844,7 +846,7 @@ namespace TeklaMcp.Tekla
                 if (still == null) throw;
                 throw new TeklaException(ex is TeklaException te ? te.Code : "tekla_error", (ex is TeklaException ? ex.Message : ex.GetBaseException().Message) + " " + still, ex);
             }
-            if (CloseChecked(dh, true) is string left) { mism.Add(left); if (l != null) l["left_open"] = true; }
+            if (CloseChecked(dh, true) is string left) { mism.Add(left); if (l != null && dh.IsAnyDrawingOpen()) l["left_open"] = true; }
             return l;
         }
 
@@ -861,11 +863,12 @@ namespace TeklaMcp.Tekla
             throw new TeklaException("tekla_error", "Tekla made " + (ad == null ? "no drawing" : "drawing " + Id(ad)) + " active instead of " + Id(d) + ". Nothing was changed; check tekla_list_drawings and close an open drawing with tekla_close_drawing.");
         }
 
-        /// <summary>Closes the active drawing. Null when no drawing is open afterwards, else a message for the result (report D-08).</summary>
+        /// <summary>Closes the active drawing. Null when no drawing is open afterwards (and a save was reported), else a message for the result (report D-08).</summary>
         private static string CloseChecked(TSD.DrawingHandler dh, bool save)
         {
             bool ret = dh.CloseActiveDrawing(save);
-            if (!dh.IsAnyDrawingOpen()) return null;
+            if (!dh.IsAnyDrawingOpen())
+                return ret || !save ? null : "Tekla closed the drawing, but CloseActiveDrawing(save) returned false, so the change may not be saved; check the drawing in Tekla.";
             return "Tekla still has drawing " + (Active(dh) is TSD.Drawing a ? Id(a) : "?") + " open after the tool closed it " + (save ? "with save" : "without saving") +
                    " (CloseActiveDrawing returned " + (ret ? "true" : "false") + "); check it and close it with tekla_close_drawing.";
         }
@@ -1124,10 +1127,11 @@ namespace TeklaMcp.Tekla
             var hit = System.Text.RegularExpressions.Regex.Match(text ?? "", @"@\s*(\d+(?:\.\d+)?)");
             if (!hit.Success) return null;
             double said = double.Parse(hit.Groups[1].Value, Inv);
-            var centres = new List<double[]>();
+            var centres = new List<double[]>(); var seen = new HashSet<int>();
+            // review 2026-12-06: the same model bar can come through several related drawing objects (0.4.3: 17 centres for 9 bars), so each id counts once
             foreach (var rb in Each(mk.GetRelatedObjects()).OfType<TSD.ReinforcementBase>())
                 foreach (var id in RebarModel(m, rb).ids)
-                    if (m.SelectModelObject(id) is TSM.Reinforcement bar)
+                    if (seen.Add(id.ID) && m.SelectModelObject(id) is TSM.Reinforcement bar)
                         foreach (TSM.RebarGeometry g in bar.GetRebarGeometries(false))
                         {
                             var pts = g.Shape.Points.Cast<T3D.Point>().ToList();
@@ -1135,7 +1139,7 @@ namespace TeklaMcp.Tekla
                         }
             var s = RebarMath.Spacings(centres);
             if (s.Count == 0 || s.All(x => Math.Abs(x - said) <= 1)) return null;
-            return new JObject { ["mark_spacing_mm"] = said, ["actual_spacing_mm"] = new JObject { ["min"] = Math.Round(s.Min(), 1), ["max"] = Math.Round(s.Max(), 1) }, ["bars"] = s.Count + 1 };
+            return new JObject { ["mark_spacing_mm"] = said, ["actual_spacing_mm"] = new JObject { ["min"] = Math.Round(s.Min(), 1), ["max"] = Math.Round(s.Max(), 1) }, ["bars"] = centres.Count, ["bar_positions"] = s.Count + 1 };
         }
 
         private static string MarkText(TSD.Mark mk)

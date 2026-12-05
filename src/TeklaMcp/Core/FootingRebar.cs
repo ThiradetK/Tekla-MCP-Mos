@@ -16,6 +16,9 @@ namespace TeklaMcp.Core
     {
         public sealed class Box { public double X0, X1, Y0, Y1, Zb, Zt; }
 
+        /// <summary>A part (solid z range, mm) stands on or is set into the top face at zt: it starts at or below the face (±1 mm) and rises above it.</summary>
+        public static bool StandsOnTop(double minZ, double maxZ, double zt) => minZ <= zt + 1 && maxZ > zt + 1;
+
         public sealed class Layer
         {
             public string Name;      // bottom_outer, bottom_inner, top_outer, top_inner

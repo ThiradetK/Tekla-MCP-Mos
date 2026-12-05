@@ -91,7 +91,7 @@ namespace TeklaMcp.Tools.Query
             yield return new WorkerTool(w, "tekla_get_report_properties", "Read report properties",
                 "Read any Tekla report properties for objects by GUID (e.g. WEIGHT kg, WEIGHT_GROSS kg, LENGTH mm, AREA mm2, VOLUME mm3, PROFILE, MATERIAL, PART_POS, ASSEMBLY_POS). " +
                 "Each value is returned as number or text as Tekla provides it; null when the property is not available for that object. " +
-                "A rebar set gives null for many properties (e.g. COG_Z): from_bars then has them from its bars (numbers: bars, min, max, mean, sum; texts: their values); COG_X/Y/Z, which the bars do not have either, are computed from the bar centre lines (computed_mm).",
+                "A rebar set gives null for many properties (e.g. COG_Z): from_bars then has them from its bars (numbers: bars, min, max, mean, sum; texts: their values); COG_X/Y/Z, which the bars do not have either, are computed from the bar centre lines (computed_mm). from_bars stops after " + TeklaText.MaxFromBarsSeconds + " s in one call; the sets after that get from_bars.skipped.",
                 S.Object(new JObject
                 {
                     ["guids"] = S.Array(S.String("GUID"), "Object GUIDs (1-500)."),

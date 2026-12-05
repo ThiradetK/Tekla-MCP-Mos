@@ -13,11 +13,15 @@ namespace TeklaMcp.Tests
         public void MovedElsewhere_FindsTheOneNewIdOfTheSameViewAndKind()
         {
             const string planned = "FrontView@18,240/mark@5764.4,270.2";
+            var one = new[] { planned };
             // report D-10: Tekla put the mark at 6488.8,353.6 instead
-            Assert.Equal("FrontView@18,240/mark@6488.8,353.6", TeklaDrawing.MovedElsewhere(planned, new[] { "FrontView@18,240/mark@6488.8,353.6", "FrontView@18,240/text@1,1" }));
-            Assert.Null(TeklaDrawing.MovedElsewhere(planned, new[] { "FrontView@18,240/mark@1,1", "FrontView@18,240/mark@2,2" }));   // two candidates: no guess
-            Assert.Null(TeklaDrawing.MovedElsewhere(planned, new[] { "TopView@18,240/mark@6488.8,353.6" }));                          // another view
-            Assert.Null(TeklaDrawing.MovedElsewhere(planned, new string[0]));
+            Assert.Equal("FrontView@18,240/mark@6488.8,353.6", TeklaDrawing.MovedElsewhere(planned, new[] { "FrontView@18,240/mark@6488.8,353.6", "FrontView@18,240/text@1,1" }, one));
+            Assert.Null(TeklaDrawing.MovedElsewhere(planned, new[] { "FrontView@18,240/mark@1,1", "FrontView@18,240/mark@2,2" }, one));   // two candidates: no guess
+            Assert.Null(TeklaDrawing.MovedElsewhere(planned, new[] { "TopView@18,240/mark@6488.8,353.6" }, one));                          // another view
+            Assert.Null(TeklaDrawing.MovedElsewhere(planned, new string[0], one));
+            // review 2026-12-06: a second mark moved in the same call landed at its planned id; it is not this mark (which did not move)
+            const string other = "FrontView@18,240/mark@100,100";
+            Assert.Null(TeklaDrawing.MovedElsewhere(planned, new[] { other }, new[] { planned, other }));
         }
 
         [Fact]

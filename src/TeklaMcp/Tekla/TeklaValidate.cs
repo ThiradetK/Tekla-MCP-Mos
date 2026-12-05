@@ -165,15 +165,30 @@ namespace TeklaMcp.Tekla
                 int bars = AddChildren(objs, (bool?)a["include_rebar"] ?? false, (bool?)a["include_bolts"] ?? false, TeklaText.MaxClashBars,
                     "More than " + TeklaText.MaxClashBars + " bars to check (all bars of each rebar set count). Tekla can stop responding for minutes; nothing was started. " +
                     "Check fewer parts at a time (filter, bbox or guids). Rebar in a single part above the limit cannot be checked here.");
-                // report M-11: Tekla checks only the selected objects against each other, so a batch's new objects need the parts around them (their rebar is not added)
-                int neighbours = 0;
+                // report M-11: Tekla checks only the selected objects against each other, so a batch's new objects need the parts around them.
+                // With include_rebar the rebar in those boxes is added too (review 2026-12-06: a beam through a footing's bars was not reported); it counts against the bar limit.
+                int neighbours = 0, neighbourRebar = 0;
                 if ((bool?)a["with_neighbour_parts"] == true)
+                {
+                    bool withRebar = (bool?)a["include_rebar"] ?? false;
+                    var seen = new HashSet<Guid>(objs.Select(o => o.Identifier.GUID));
                     foreach (var pt in objs.OfType<TSM.Part>().ToList())
                     {
                         var s = pt.GetSolid();
-                        foreach (var n in TeklaQuery.Each(m.GetModelObjectSelector().GetObjectsByBoundingBox(s.MinimumPoint, s.MaximumPoint)).OfType<TSM.Part>())
-                            if (!objs.Any(o => o.Identifier.GUID == n.Identifier.GUID)) { objs.Add(n); neighbours++; }
+                        foreach (var n in TeklaQuery.Each(m.GetModelObjectSelector().GetObjectsByBoundingBox(s.MinimumPoint, s.MaximumPoint)))
+                        {
+                            var o = n is TSM.Part ? n : withRebar && (n is TSM.Reinforcement || n is TSM.RebarSet) ? (n as TSM.SingleRebar)?.GetRebarSet() ?? n : null;
+                            if (o == null || !seen.Add(o.Identifier.GUID)) continue;
+                            objs.Add(o);
+                            if (o is TSM.Part) { neighbours++; continue; }
+                            neighbourRebar++;
+                            foreach (var bar in o is TSM.RebarSet set ? TeklaQuery.Each(set.GetReinforcements()).OfType<TSM.Reinforcement>() : new[] { (TSM.Reinforcement)o })
+                                if ((bars += bar.GetNumberOfRebars()) > TeklaText.MaxClashBars)
+                                    throw new TeklaException("invalid_arguments", "More than " + TeklaText.MaxClashBars + " bars to check with the rebar around the checked parts (all bars of each rebar set count). " +
+                                        "Tekla can stop responding for minutes; nothing was started. Check fewer parts, or without with_neighbour_parts or include_rebar.");
+                        }
                     }
+                }
                 var checkedTypes = new JObject();
                 foreach (var grp in objs.GroupBy(o => o is TSM.Part ? "part" : o is TSM.RebarSet ? "rebar_set" : o is TSM.Reinforcement ? "rebar" : o is TSM.BoltGroup ? "bolt" : "other")) checkedTypes[grp.Key] = grp.Count();
 
@@ -223,7 +238,7 @@ namespace TeklaMcp.Tekla
                     ["items"] = new JArray(list.Skip(offset).Take(limit).Select(c => ClashRow(m, c)))
                 };
                 if (skipped.Count > 0) r["skipped_types"] = skipped;
-                if ((bool?)a["with_neighbour_parts"] == true) r["neighbour_parts_added"] = neighbours;
+                if ((bool?)a["with_neighbour_parts"] == true) { r["neighbour_parts_added"] = neighbours; if ((bool?)a["include_rebar"] == true) r["neighbour_rebar_added"] = neighbourRebar; }
                 if (!finished) r["warning"] = "Clash check did not finish within " + wait + " s and was stopped; results are partial. Check fewer objects or raise teklaTimeoutSeconds.";
                 return r;
             });

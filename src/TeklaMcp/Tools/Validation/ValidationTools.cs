@@ -58,7 +58,7 @@ namespace TeklaMcp.Tools.Validation
                     ["include_rebar"] = S.Boolean("Also check the rebar of the parts. Default false."),
                     ["include_bolts"] = S.Boolean("Also check the bolts of the parts. Default false."),
                     ["with_father_parts"] = S.Boolean("Also check the parts the given rebar is in (with include_rebar: all their rebar too); objects that are not parts, rebar or bolts (e.g. rebar modifiers) are left out. Default false."),
-                    ["with_neighbour_parts"] = S.Boolean("Also check the parts whose bounding box touches a checked part (Tekla checks only the selected objects against each other); their rebar and bolts are not added. Default false."),
+                    ["with_neighbour_parts"] = S.Boolean("Also check the parts whose bounding box touches a checked part (Tekla checks only the selected objects against each other). With include_rebar, the rebar whose box touches a checked part is added too and counts against the bar limit; bolts are not added. Default false."),
                     ["min_distance_mm"] = S.Number("Minimum clearance in mm; 0 = report only real clashes. Default 0.", 0)
                 }))),
                 "clash",

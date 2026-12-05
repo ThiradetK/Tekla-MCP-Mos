@@ -122,7 +122,7 @@ try {
     $ped = (Do-Apply 'tekla_create_column' @{ base_mm = @(101500, 0, 300); height_mm = 1000; size_x_mm = 400; size_y_mm = 400; material = 'C40'; name = 'MCP_RF2_PEDESTAL' } 'pedestal').affected[0]; $made.Add($ped)
     $fr = @{ father_part_guid = $foot; grade = 'SD40'; size = '20'; cover_mm = 50; outer_direction = 'x'; spacing_mm = 200; hook_radius_mm = 40; modifier_inset_mm = 100 }
     $pv = Preview 'tekla_create_footing_rebar' $fr
-    Check (@($pv.structuredContent.warnings | Where-Object { $_ -like '*standing on the top face*' -and $_ -like "*$ped*" }).Count -eq 1) "footing preview warns about the pedestal"
+    Check (@($pv.structuredContent.warnings | Where-Object { $_ -like '*standing on or set into the top face*' -and $_ -like "*$ped*" }).Count -eq 1) "footing preview warns about the pedestal"
     $fa = Do-Apply 'tekla_create_footing_rebar' $fr 'footing rebar under a pedestal'
     if ($fa) { "  footing warnings: $(J $fa.warnings)"; Check (($fa | ConvertTo-Json -Depth 30 -Compress) -match 'side was flipped') "a set on the outer side of its leg face was flipped" }
 

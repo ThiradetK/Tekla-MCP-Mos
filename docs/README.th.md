@@ -208,7 +208,7 @@ Settings → Apps → Installed apps → **Tekla MCP Server** → Uninstall
   - ปลอก 4 ด้าน: Tekla วางขาแรกและขาสุดท้ายชิดผิวกว่าที่ขอราว d/2 (ทดสอบ SD40 10, d จริง 12: ขาด 6 mm) โปรแกรมวัดแล้วแก้ offset (46 แทน 40) ผลอ่านกลับ cover 40 ทุกด้าน
   - `tekla_check_rebar` รับ cover ขั้นต่ำแยก top / bottom / side และคืน `cover_by_direction_mm`; `tekla_get_report_properties` ของ rebar set คืน `from_bars` (COG_X/Y/Z คำนวณจากเส้นศูนย์กลางเหล็ก เพราะ Tekla ไม่ให้ทั้ง set และเหล็กลูก)
   - `tekla_create_rebar` preview เตือนเมื่อ set ใหม่ซ้ำกับ set เดิมในชิ้นเดียวกัน; `tekla_copy_objects` คืนคู่ต้นฉบับ / สำเนา พร้อม rebar set ที่ติดไป
-  - `tekla_batch_execute` `clash_check_after: true`: ตรวจ clash ของที่สร้างกับชิ้นงานรอบ ๆ (`tekla_clash_check` `with_neighbour_parts`) Tekla ตรวจเฉพาะของที่เลือกด้วยกันเอง
+  - `tekla_batch_execute` `clash_check_after: true`: ตรวจ clash ของที่สร้างกับชิ้นงานรอบ ๆ (`tekla_clash_check` `with_neighbour_parts`) Tekla ตรวจเฉพาะของที่เลือกด้วยกันเอง และเพิ่มเหล็กเสริมรอบ ๆ ด้วย (นับรวมในขีดจำกัด 1000 เส้น)
   - ทำไม่ได้ด้วย Open API: ตารางใน layout (ไม่มี class), export drawing โดยตรง (ใช้ Document manager แทน), ใส่ reinforcement mark (mark ที่ใส่เป็น associative note), ตั้ง size mode ของ view
 
 ## Build จาก source

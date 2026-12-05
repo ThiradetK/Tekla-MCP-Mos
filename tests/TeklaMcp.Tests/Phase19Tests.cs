@@ -10,6 +10,15 @@ namespace TeklaMcp.Tests
 {
     public class Phase19Tests
     {
+        [Fact]
+        public void StandsOnTop_PedestalOnTheFaceOrSetIntoIt()   // review 2026-12-06: an embedded column was missed
+        {
+            Assert.True(FootingRebar.StandsOnTop(300, 1500, 300));    // on the face
+            Assert.True(FootingRebar.StandsOnTop(0, 3000, 300));      // set into the footing
+            Assert.False(FootingRebar.StandsOnTop(-500, 300, 300));   // beside or below, ends at the face
+            Assert.False(FootingRebar.StandsOnTop(302, 1500, 300));   // above the face, not touching
+        }
+
         // ---------- C2 ----------
 
         [Fact]

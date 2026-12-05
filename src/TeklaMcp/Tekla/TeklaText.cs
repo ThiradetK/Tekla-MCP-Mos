@@ -61,6 +61,8 @@ namespace TeklaMcp.Tekla
 
         /// <summary>Most bars in one clash check (see TeklaValidate.Clash). Measured: 1884 bars of beams 13 s, about 1900 of footings 26 s, 10106 of one slab > 60 s.</summary>
         public const int MaxClashBars = 1000;
+        /// <summary>Seconds after which from_bars of rebar sets stops in one call (tekla_get_objects, tekla_get_report_properties): one report call per bar and property, about 4 ms each on SSMC_Tekla.</summary>
+        public const int MaxFromBarsSeconds = 20;
 
         public const string NotStarted = "Another Tekla command is still running, so this one was not started and will not run later. Try again when Tekla is free.";
 
