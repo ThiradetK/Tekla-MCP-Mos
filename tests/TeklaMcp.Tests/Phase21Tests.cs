@@ -187,6 +187,17 @@ namespace TeklaMcp.Tests
         }
 
         [Fact]
+        public void Batch_MarksOnANewViewOfAnExistingDrawing_OnlyInThatDrawing()   // report P-03
+        {
+            var b = DrawingBatch();
+            var view = ("tekla_create_drawing_view", new JObject { ["drawing_id"] = "existing" });
+            Assert.False(b.Preview(Steps(view, ("tekla_add_drawing_marks", new JObject { ["drawing_id"] = "existing", ["view_key"] = "{{step1.view_key}}" }))).IsError);
+            var r = b.Preview(Steps(view, ("tekla_add_drawing_marks", new JObject { ["drawing_id"] = "other", ["view_key"] = "{{step1.view_key}}" })));
+            Assert.True(r.IsError);
+            Assert.Contains("not in this step's drawing other", r.Summary + r.Data);
+        }
+
+        [Fact]
         public void Batch_RefusesDrawingIdOfAStepWithSeveralDrawings()
         {
             var b = DrawingBatch();

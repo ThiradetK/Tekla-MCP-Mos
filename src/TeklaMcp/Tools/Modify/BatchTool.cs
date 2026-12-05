@@ -41,10 +41,12 @@ namespace TeklaMcp.Tools.Modify
         { "tekla_modify_objects", "tekla_move_objects", "tekla_copy_objects", "tekla_transform_objects", "tekla_delete_objects" };
         private static readonly Regex Ref = new Regex(@"^\{\{step(\d+)\.(guid|guids\[(\d+)\]|drawing_id|view_key)\}\}$", RegexOptions.Compiled);
         private readonly Dictionary<string, IWriteTool> _tools;
+        private readonly IReadTool _clash;
 
-        public BatchTool(IEnumerable<IWriteTool> stepTools)
+        public BatchTool(IEnumerable<IWriteTool> stepTools, IReadTool clash = null)
         {
             _tools = stepTools.ToDictionary(t => t.Name, StringComparer.Ordinal);
+            _clash = clash;
             InputSchema = S.ForWrite(new JObject
             {
                 ["steps"] = S.Array(S.Object(new JObject
@@ -56,7 +58,9 @@ namespace TeklaMcp.Tools.Modify
                     "A GUID argument may be \"{{stepN.guid}}\" or \"{{stepN.guids[K]}}\" to use what step N (1-based, earlier) created; " +
                     "a drawing_id \"{{stepN.drawing_id}}\" (step N created a drawing), a view key \"{{stepN.view_key}}\" (step N created a view)."),
                 ["detail"] = S.Boolean("Preview only: true returns every step's full preview and every planned object. Default false: a short summary " +
-                    "(objects to create counted by tool, type and name; every object to delete is still listed).")
+                    "(objects to create counted by tool, type and name; every object to delete is still listed)."),
+                ["clash_check_after"] = S.Boolean("After a successful apply, run Tekla's clash check on the objects the batch created or changed, the parts their rebar is in and all rebar of those parts " +
+                    "(tekla_clash_check with include_rebar, with_father_parts and with_neighbour_parts; at most " + TeklaText.MaxClashBars + " bars). The result is added as clash_check; it does not undo anything. Default false.")
             }, "steps");
         }
 
@@ -67,7 +71,8 @@ namespace TeklaMcp.Tools.Modify
             "drawings: create drawing / sequence drawing, add views, move/scale views or load view settings (not delete), dimensions, marks, modify drawing objects, arrange) " +
             "with ONE preview and ONE confirm_token. Later steps can use what earlier steps created via \"{{stepN.guid}}\" / \"{{stepN.guids[K]}}\", \"{{stepN.drawing_id}}\" and \"{{stepN.view_key}}\" " +
             "(e.g. a sequence drawing, a front view, a section from it and its dimensions in one call: give the section cut and dimension points in model coordinates; " +
-            "a view key changes when its view moves, so \"{{stepN.view_key}}\" is refused after an arrange or modify view step of the same drawing); " +
+            "a view key changes when its view moves, so \"{{stepN.view_key}}\" is refused after an arrange or modify view step of the same drawing; " +
+            "dimensions and marks may use \"{{stepN.view_key}}\" of a view the batch adds to an EXISTING drawing, with the same drawing_id as that view step); " +
             "such steps are only argument-checked in the preview (marked deferred). Apply runs the steps in order and STOPS at the first error or " +
             "read-back mismatch; completed steps stay (no undo). Treated as DESTRUCTIVE: the preview lists every step and every object to be deleted." +
             WriteTools.TwoStep;
@@ -217,11 +222,27 @@ namespace TeklaMcp.Tools.Modify
                 if (r.Data["verification"] is JObject v && (bool?)v["ok"] == false)
                     return Stopped(i, toolName, "verification_failed", "Read-back mismatch: " + string.Join("; ", (v["mismatches"] as JArray ?? new JArray()).Values<string>()), done, affected, steps.Count, includeLast: true);
             }
-            return ToolResult.Ok("Batch applied: " + steps.Count + " of " + steps.Count + " step(s); every read-back matches.", new JObject
+            var data = new JObject
             {
                 ["applied"] = true, ["completed_steps"] = steps.Count, ["step_count"] = steps.Count, ["steps"] = done, ["affected"] = affected,
                 ["verification"] = new JObject { ["ok"] = true, ["mismatches"] = new JArray() }
-            });
+            };
+            string clash = (bool?)args["clash_check_after"] == true ? ClashAfter(steps, created, data) : "";
+            return ToolResult.Ok("Batch applied: " + steps.Count + " of " + steps.Count + " step(s); every read-back matches." + clash, data);
+        }
+
+        /// <summary>Report M-11: clash check of the model objects the batch created or changed (not deleted ones, not drawings), with their parts and those parts' rebar.</summary>
+        private string ClashAfter(List<(string tool, JObject args)> steps, List<JArray> created, JObject data)
+        {
+            var deleted = new HashSet<string>(steps.Select((s, i) => (s, i)).Where(x => x.s.tool == "tekla_delete_objects").SelectMany(x => created[x.i].Values<string>()), StringComparer.OrdinalIgnoreCase);
+            var guids = new JArray(steps.Select((s, i) => (s, i)).Where(x => x.s.tool != "tekla_delete_objects").SelectMany(x => created[x.i].Values<string>())
+                .Where(g => Guid.TryParse(g, out _) && !deleted.Contains(g)).Distinct(StringComparer.OrdinalIgnoreCase));
+            if (_clash == null || guids.Count == 0) { data["clash_check"] = new JObject { ["skipped"] = _clash == null ? "no clash check tool" : "the batch created or changed no model objects" }; return ""; }
+            ToolResult r;
+            try { r = _clash.Execute(new JObject { ["guids"] = guids, ["include_rebar"] = true, ["with_father_parts"] = true, ["with_neighbour_parts"] = true }); }
+            catch (TeklaException ex) { r = ToolResult.Fail(ex.Code, ex.Message); }
+            data["clash_check"] = r.Data.DeepClone();
+            return " Clash check: " + r.Summary;
         }
 
         // ================= helpers =================
@@ -260,6 +281,9 @@ namespace TeklaMcp.Tools.Modify
                         : CreatingTools.Contains(src) ? null : "which creates no new objects";
                     if (what == null && r.kind == "drawing_id" && arr[r.step - 1]["args"]?["part_guids"] is JArray pg && pg.Count > 1)
                         what = "which makes " + pg.Count + " drawings (the reference would name only the first one); make the drawing you need in its own step";
+                    // report P-03: a view_key only exists in the drawing its step made it in (raw compare: a literal id or the same {{stepN.drawing_id}})
+                    if (what == null && r.kind == "view_key" && (string)stepArgs["drawing_id"] != (string)arr[r.step - 1]["args"]?["drawing_id"])
+                        what = "which creates the view in drawing " + arr[r.step - 1]["args"]?["drawing_id"] + ", not in this step's drawing " + stepArgs["drawing_id"];
                     if (what == null && r.kind == "view_key")
                         for (int k = r.step; k < i; k++)
                             if (ViewMovingTools.Contains((string)arr[k]["tool"]) && (string)arr[k]["args"]?["drawing_id"] == (string)arr[r.step - 1]["args"]?["drawing_id"])

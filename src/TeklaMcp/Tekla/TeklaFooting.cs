@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using TeklaMcp.Core;
+using T3D = Tekla.Structures.Geometry3d;
 using TSM = Tekla.Structures.Model;
 using W = TeklaMcp.Tekla.TeklaWrite;
 
@@ -65,6 +66,23 @@ namespace TeklaMcp.Tekla
             };
         }
 
+        /// <summary>Report M-02: parts standing on the footing's top face (pedestal, column). Tekla can put a top set on the wrong side of its leg face there.</summary>
+        private static IEnumerable<string> OnTop(TSM.Model m, TSM.Part father, FootingRebar.Box b)
+        {
+            var en = m.GetModelObjectSelector().GetObjectsByBoundingBox(new T3D.Point(b.X0 + 1, b.Y0 + 1, b.Zt - 1), new T3D.Point(b.X1 - 1, b.Y1 - 1, b.Zt + 1));
+            var names = new List<string>();
+            foreach (var part in TeklaQuery.Each(en).OfType<TSM.Part>())
+            {
+                if (part.Identifier.GUID == father.Identifier.GUID) continue;
+                var s = part.GetSolid();
+                if (Math.Abs(s.MinimumPoint.Z - b.Zt) > 1 || s.MaximumPoint.X <= b.X0 || s.MinimumPoint.X >= b.X1 || s.MaximumPoint.Y <= b.Y0 || s.MinimumPoint.Y >= b.Y1) continue;
+                names.Add(part.Name + " " + part.Identifier.GUID);
+            }
+            if (names.Count > 0)
+                yield return "part(s) standing on the top face: " + string.Join(", ", names) + ". With a part on the top face Tekla put one top set on the outer side of its leg face (above the footing; Rebar-from-MCP 2026-12-05). " +
+                             "Apply checks every set and flips the leg face side when no bar is inside the footing. Starter bars of the pedestal are not created.";
+        }
+
         private JObject Footing(TSM.Model m, JObject p, bool apply)
         {
             var father = W.Part(m, (string)p["father_part_guid"], "father_part_guid");
@@ -86,6 +104,7 @@ namespace TeklaMcp.Tekla
             try { layers = FootingRebar.Plan(box, c, d, radius, dir, inset); } catch (ArgumentException e) { throw W.Invalid(e.Message); }
 
             var warnings = new JArray(FootingRebar.Warnings(box, layers, c, d, radius));
+            foreach (var w in OnTop(m, father, box)) warnings.Add(w);
             if (p["min_hook_length_mm"] != null) foreach (var w in FootingRebar.ShortHooks(layers, Pos(p, "min_hook_length_mm", "params"))) warnings.Add(w);
             if (Math.Abs(radius - catR) > 0.01)
                 warnings.Add("hook_radius_mm " + radius + " differs from the catalog bend radius " + catR + " mm (" + cat["usage"] + " row of " + cat["grade"] + " " + cat["size"] +

@@ -104,7 +104,7 @@ namespace TeklaMcp.Core
         /// At a bar end, the faces across the end segment get the tip distance (spike S18: a straight bar's tip is the end cover),
         /// the other faces the distance minus the bar radius.
         /// </summary>
-        public static (double? cover, double[] at, int face) CoverDetail(IList<double[]> line, double diameter, IList<IList<double[]>> faces, double step = 50, IList<double[]> outward = null, IList<IList<IList<double[]>>> holes = null)
+        public static (double? cover, double[] at, int face) CoverDetail(IList<double[]> line, double diameter, IList<IList<double[]>> faces, double step = 50, IList<double[]> outward = null, IList<IList<IList<double[]>>> holes = null, Func<int, bool> useFace = null)
         {
             var normals = faces.Select(Normal).ToList();
             double? best = null; double[] bestAt = null; int bestFace = -1;
@@ -117,6 +117,7 @@ namespace TeklaMcp.Core
                     var d = SignedFaceDistance(p, faces[i], outward?[i], holes?[i]);
                     if (d == null) continue;
                     if (outward != null) { if (d.Value > 0.5) return; d = -d.Value; }   // outside the part: not a cover point
+                    if (useFace != null && !useFace(i)) continue;   // report M-04: cover to some faces only (after the outside check, which uses every face)
                     bool across = Math.Abs(normals[i][0] * dir[0] + normals[i][1] * dir[1] + normals[i][2] * dir[2]) > 0.7;
                     if (across && !tip) continue;
                     double c = across ? d.Value : d.Value - diameter / 2;
@@ -143,6 +144,16 @@ namespace TeklaMcp.Core
             }
             return (best, bestAt, bestFace);
         }
+
+        /// <summary>Report M-10: the same polygon: every point of a lies within tol of a point of b and the other way round (any order or start point).</summary>
+        public static bool SamePolygon(IList<double[]> a, IList<double[]> b, double tol)
+        {
+            bool Near(double[] p, IList<double[]> q) => q.Any(x => Sq(x[0] - p[0]) + Sq(x[1] - p[1]) + Sq(x[2] - p[2]) <= tol * tol);
+            return a.Count > 0 && b.Count > 0 && a.All(p => Near(p, b)) && b.All(p => Near(p, a));
+        }
+
+        /// <summary>Report M-04: face direction from its outward normal: top (z > 0.7), bottom (z < -0.7) or side.</summary>
+        public static string FaceDirection(double[] outward) => outward == null ? null : outward[2] > 0.7 ? "top" : outward[2] < -0.7 ? "bottom" : "side";
 
         /// <summary>
         /// Tekla's bar count for one target-spacing zone over span mm (spike S18, PLAN 11.2.2): x = span/s spaces, rounded down
@@ -191,7 +202,33 @@ namespace TeklaMcp.Core
             }).ToList();
         }
 
+        /// <summary>Report M-07: length-weighted centre of bar centre lines (polyline corners, bend arcs not rounded) = centre of gravity of bars of one size. Null for no length.</summary>
+        public static double[] Centroid(IEnumerable<IList<double[]>> lines)
+        {
+            double l = 0, x = 0, y = 0, z = 0;
+            foreach (var p in lines)
+                for (int i = 1; i < p.Count; i++)
+                {
+                    double s = Math.Sqrt(Math.Pow(p[i][0] - p[i - 1][0], 2) + Math.Pow(p[i][1] - p[i - 1][1], 2) + Math.Pow(p[i][2] - p[i - 1][2], 2));
+                    l += s; x += s * (p[i][0] + p[i - 1][0]) / 2; y += s * (p[i][1] + p[i - 1][1]) / 2; z += s * (p[i][2] + p[i - 1][2]) / 2;
+                }
+            return l > 0 ? new[] { x / l, y / l, z / l } : null;
+        }
+
         public static double[] Cross(double[] a, double[] b) => new[] { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+
+        /// <summary>Distances between neighbouring bars from their centre points, ordered along the line from the first centre to the one farthest from it.
+        /// shortcut: assumes the bars are laid out along one line (a set or group); a 2D layout would give wrong neighbours.</summary>
+        public static List<double> Spacings(IList<double[]> centres)
+        {
+            if (centres.Count < 2) return new List<double>();
+            var a = centres[0];
+            var far = centres.OrderByDescending(c => Sq(c[0] - a[0]) + Sq(c[1] - a[1]) + Sq(c[2] - a[2])).First();
+            var u = Unit(new[] { far[0] - a[0], far[1] - a[1], far[2] - a[2] });
+            if (u == null) return new List<double>();
+            var t = centres.Select(c => (c[0] - a[0]) * u[0] + (c[1] - a[1]) * u[1] + (c[2] - a[2]) * u[2]).OrderBy(x => x).ToList();
+            return Enumerable.Range(1, t.Count - 1).Select(i => t[i] - t[i - 1]).ToList();
+        }
 
         public static double[] Unit(double[] a)
         {

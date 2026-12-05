@@ -91,7 +91,7 @@ namespace TeklaMcp.Tekla
                     var uda = new Hashtable();
                     if (o.GetAllUserProperties(ref uda) && uda.Count > 0)
                         row["user_properties"] = new JObject(uda.Keys.Cast<object>().OrderBy(k => k.ToString()).Select(k => new JProperty(k.ToString(), JToken.FromObject(uda[k] ?? ""))));
-                    if (names.Count > 0) row["report_properties"] = ReportValues(o, names);
+                    if (names.Count > 0) { var rv = ReportValues(o, names); row["report_properties"] = rv; if (FromBars(o, rv) is JObject fb) row["report_properties_from_bars"] = fb; }
                     items.Add(row);
                 }
                 return new JObject { ["items"] = items, ["not_found"] = new JArray(missing) };
@@ -109,6 +109,7 @@ namespace TeklaMcp.Tekla
                 ["guid"] = o.Identifier.GUID.ToString(), ["id"] = o.Identifier.ID, ["type"] = o.GetType().Name,
                 ["values"] = ReportValues(o, names)
             }));
+            foreach (var (o, row) in found.Zip(items.OfType<JObject>(), (o, row) => (o, row))) if (FromBars(o, (JObject)row["values"]) is JObject fb) row["from_bars"] = fb;
             return new JObject { ["items"] = items, ["not_found"] = new JArray(missing) };
         }
 
@@ -402,13 +403,23 @@ namespace TeklaMcp.Tekla
             bool checkType = selection || a["bbox"] is JObject;
             // Spike S9: bbox/selection return the RebarSet, not its bars; "rebar" must still include the generated bars.
             bool expandSets = checkType && types.Contains(typeof(TSM.Reinforcement));
+            // report M-06: Tekla's box selection also returns objects that only touch the box
+            var inside = !selection && a["bbox"] is JObject ib && (string)ib["mode"] == "inside" ? (lo: Pt(ib["min"]), hi: Pt(ib["max"])) : ((T3D.Point lo, T3D.Point hi)?)null;
             var seen = new HashSet<Guid>();
             foreach (var o in Each(en))
             {
                 if (expandSets && o is TSM.RebarSet rs)
-                    foreach (var bar in Each(rs.GetReinforcements())) if (seen.Add(bar.Identifier.GUID)) yield return bar;
-                if ((!checkType || types.Length == 0 || types.Any(t => t.IsInstanceOfType(o))) && seen.Add(o.Identifier.GUID)) yield return o;
+                    foreach (var bar in Each(rs.GetReinforcements())) if ((inside == null || Within(bar, inside.Value)) && seen.Add(bar.Identifier.GUID)) yield return bar;
+                if ((!checkType || types.Length == 0 || types.Any(t => t.IsInstanceOfType(o))) && (inside == null || Within(o, inside.Value)) && seen.Add(o.Identifier.GUID)) yield return o;
             }
+        }
+
+        private static bool Within(TSM.ModelObject o, (T3D.Point lo, T3D.Point hi) box)
+        {
+            var b = TeklaWrite.Box(o);
+            const double tol = 0.5;
+            return b != null && b.Value.min.X >= box.lo.X - tol && b.Value.min.Y >= box.lo.Y - tol && b.Value.min.Z >= box.lo.Z - tol &&
+                   b.Value.max.X <= box.hi.X + tol && b.Value.max.Y <= box.hi.Y + tol && b.Value.max.Z <= box.hi.Z + tol;
         }
 
         private static bool Matches(TSM.ModelObject o, JObject row, JObject f)
@@ -450,6 +461,35 @@ namespace TeklaMcp.Tekla
                 else v[n] = null;
             }
             return v;
+        }
+
+        /// <summary>Report M-07: a rebar set gives no value for many report properties (COG_Z read null); those are read from its bars:
+        /// numbers as min / max / mean / sum over the bars, texts as their distinct values. Null when nothing is missing or o is no rebar set.</summary>
+        private static JObject FromBars(TSM.ModelObject o, JObject values)
+        {
+            var missing = values.Properties().Where(p => p.Value.Type == JTokenType.Null).Select(p => p.Name).ToList();
+            if (!(o is TSM.RebarSet set) || missing.Count == 0) return null;
+            var bars = Each(set.GetReinforcements()).OfType<TSM.Reinforcement>().Select(b => ReportValues(b, missing)).ToList();
+            var r = new JObject();
+            foreach (var n in missing)
+            {
+                var vals = bars.Select(b => b[n]).Where(x => x.Type != JTokenType.Null).ToList();
+                int axis = Array.IndexOf(new[] { "COG_X", "COG_Y", "COG_Z" }, n.ToUpperInvariant());
+                if (vals.Count == 0 && axis >= 0)   // the bars have no COG either (Rebar-from-MCP, 2026-12-05): computed from their centre lines
+                {
+                    var c = TeklaRebar.SetCentroid(set);
+                    if (c != null) r[n] = new JObject { ["computed_mm"] = Math.Round(c[axis], 1), ["method"] = "length-weighted centre of the bar centre lines with hooks (bends as corners); Tekla gives no COG for rebar sets or their bars" };
+                    continue;
+                }
+                if (vals.Count == 0) continue;
+                if (vals.All(x => x.Type == JTokenType.Float || x.Type == JTokenType.Integer))
+                {
+                    var ds = vals.Select(x => (double)x).ToList();
+                    r[n] = new JObject { ["bars"] = ds.Count, ["min"] = ds.Min(), ["max"] = ds.Max(), ["mean"] = Math.Round(ds.Average(), 3), ["sum"] = Math.Round(ds.Sum(), 3) };
+                }
+                else r[n] = new JObject { ["bars"] = vals.Count, ["values"] = new JArray(vals.Select(x => (string)x).Distinct().Take(20)) };
+            }
+            return r.Count > 0 ? r : null;
         }
 
         internal static JObject Brief(TSM.ModelObject o)

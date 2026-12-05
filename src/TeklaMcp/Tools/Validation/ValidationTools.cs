@@ -57,6 +57,8 @@ namespace TeklaMcp.Tools.Validation
                     ["guids"] = S.Array(S.String("GUID"), "Objects to check (instead of a filter)."),
                     ["include_rebar"] = S.Boolean("Also check the rebar of the parts. Default false."),
                     ["include_bolts"] = S.Boolean("Also check the bolts of the parts. Default false."),
+                    ["with_father_parts"] = S.Boolean("Also check the parts the given rebar is in (with include_rebar: all their rebar too); objects that are not parts, rebar or bolts (e.g. rebar modifiers) are left out. Default false."),
+                    ["with_neighbour_parts"] = S.Boolean("Also check the parts whose bounding box touches a checked part (Tekla checks only the selected objects against each other); their rebar and bolts are not added. Default false."),
                     ["min_distance_mm"] = S.Number("Minimum clearance in mm; 0 = report only real clashes. Default 0.", 0)
                 }))),
                 "clash",
@@ -66,7 +68,8 @@ namespace TeklaMcp.Tools.Validation
                     {
                         ["offset"] = (int?)a["offset"] ?? 0, ["limit"] = (int?)a["limit"] ?? 100,
                         ["min_distance_mm"] = (double?)a["min_distance_mm"] ?? 0, ["wait_seconds"] = wait,
-                        ["include_rebar"] = (bool?)a["include_rebar"] ?? false, ["include_bolts"] = (bool?)a["include_bolts"] ?? false
+                        ["include_rebar"] = (bool?)a["include_rebar"] ?? false, ["include_bolts"] = (bool?)a["include_bolts"] ?? false,
+                        ["with_father_parts"] = (bool?)a["with_father_parts"] ?? false, ["with_neighbour_parts"] = (bool?)a["with_neighbour_parts"] ?? false
                     });
                     if (a["guids"] != null) r["guids"] = a["guids"].DeepClone();
                     return r;

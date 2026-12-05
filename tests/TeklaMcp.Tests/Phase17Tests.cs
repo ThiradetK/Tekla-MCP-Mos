@@ -57,10 +57,19 @@ namespace TeklaMcp.Tests
         public void ShippedTemplate_IsInTheBuildOutput()
         {
             var plan = DrawingTemplate.Plan(DrawingTemplate.Folder(DrawingTemplate.Root, "REBAR_sequence"), Path.Combine(_dir, "empty"));
-            Assert.Equal(56, plan.Count);   // 55 attributes files + 1 table template
+            Assert.Equal(59, plan.Count);   // 58 attributes files (with general.cud, general_vertical.cud from report D-16) + 1 table template
             Assert.All(plan, i => Assert.Equal("copy", i.Action));
             Assert.Contains(plan, i => i.Path == @"attributes\step_6.vi.copt");
             Assert.DoesNotContain(plan, i => i.Path.Contains("new_standard") || i.Path.EndsWith("README.md"));
+            // MOS_marks.vi (spike S22) = standard.vi with the reinforcement mark block (vrm.*) of step_2.vi and marks in all views
+            string attr = Path.Combine(DrawingTemplate.Folder(DrawingTemplate.Root, "REBAR_sequence"), "attributes");
+            var std = File.ReadAllLines(Path.Combine(attr, "standard.vi"));
+            var mos = File.ReadAllLines(Path.Combine(attr, "MOS_marks.vi"));
+            Assert.Equal(std.Length, mos.Length);
+            Assert.All(std.Zip(mos, (a, b) => (a, b)).Where(x => x.a != x.b), x => Assert.StartsWith("vrm.", x.a));
+            Assert.Contains("vrm.in_all_views 1", mos);
+            Assert.Contains("vrm.in_file \" MOS\"", mos);
+            Assert.Contains(mos, l => l.StartsWith("vrm.ContentString2 \"<?xml"));
         }
 
         [Theory]

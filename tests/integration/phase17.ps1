@@ -60,7 +60,7 @@ if ($st.structuredContent.model.path -ne $ExpectModelPath) { "ABORT: open model 
 $dp = Tool 'tekla_deploy_drawing_template' @{ mode = 'preview'; template = 'REBAR_sequence' }
 if ($dp.isError) { $fail.Add("deploy preview: $($dp.content[0].text)") } else {
     "  deploy plan: " + (($dp.structuredContent.files | Group-Object action | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')
-    if ($dp.structuredContent.files.Count -ne 56) { $fail.Add("deploy preview lists $($dp.structuredContent.files.Count) files, expected 56") }
+    if ($dp.structuredContent.files.Count -ne 59) { $fail.Add("deploy preview lists $($dp.structuredContent.files.Count) files, expected 59") }
 }
 Expect-Refused 'tekla_deploy_drawing_template' @{ mode = 'preview'; template = '..\x' } 'template name with a path'
 Expect-Refused 'tekla_deploy_drawing_template' @{ mode = 'preview'; template = 'NoSuchTemplate' } 'unknown template'

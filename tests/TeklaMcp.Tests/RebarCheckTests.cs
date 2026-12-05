@@ -49,6 +49,20 @@ namespace TeklaMcp.Tests
         }
 
         [Fact]
+        public void CoverDetail_PerFaceDirection()   // report M-04
+        {
+            var normals = new List<double[]> { new[] { 0.0, 0, -1 }, new[] { 0.0, 0, 1 }, new[] { 0.0, -1, 0 }, new[] { 0.0, 1, 0 }, new[] { -1.0, 0, 0 }, new[] { 1.0, 0, 0 } };
+            Assert.Equal(new[] { "bottom", "top", "side", "side", "side", "side" }, normals.Select(RebarMath.FaceDirection).ToArray());
+            // bar along x, 82 mm above the bottom (cover 75), 57 mm from the y = -150 side (cover 50), tips 50 from the end faces
+            var bar = new List<double[]> { new[] { 50.0, -93, -418 }, new[] { 5950.0, -93, -418 } };
+            double? Dir(string d) => RebarMath.CoverDetail(bar, 14, Box(), 50, normals, null, i => RebarMath.FaceDirection(normals[i]) == d).cover;
+            Assert.Equal(75, Dir("bottom").Value, 6);
+            Assert.Equal(50, Dir("side").Value, 6);
+            Assert.Equal(418 - 7, Dir("top").Value, 6);
+            Assert.Equal(50, RebarMath.CoverToFaces(bar, 14, Box(), 50, normals).Value, 6);   // without a filter: the smallest of all
+        }
+
+        [Fact]
         public void CoverToFaces_IgnoresPointsOutsideThePart()
         {
             var normals = new List<double[]> { new[] { 0.0, 0, -1 }, new[] { 0.0, 0, 1 }, new[] { 0.0, -1, 0 }, new[] { 0.0, 1, 0 }, new[] { -1.0, 0, 0 }, new[] { 1.0, 0, 0 } };

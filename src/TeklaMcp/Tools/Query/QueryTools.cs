@@ -90,7 +90,8 @@ namespace TeklaMcp.Tools.Query
 
             yield return new WorkerTool(w, "tekla_get_report_properties", "Read report properties",
                 "Read any Tekla report properties for objects by GUID (e.g. WEIGHT kg, WEIGHT_GROSS kg, LENGTH mm, AREA mm2, VOLUME mm3, PROFILE, MATERIAL, PART_POS, ASSEMBLY_POS). " +
-                "Each value is returned as number or text as Tekla provides it; null when the property is not available for that object.",
+                "Each value is returned as number or text as Tekla provides it; null when the property is not available for that object. " +
+                "A rebar set gives null for many properties (e.g. COG_Z): from_bars then has them from its bars (numbers: bars, min, max, mean, sum; texts: their values); COG_X/Y/Z, which the bars do not have either, are computed from the bar centre lines (computed_mm).",
                 S.Object(new JObject
                 {
                     ["guids"] = S.Array(S.String("GUID"), "Object GUIDs (1-500)."),
@@ -120,6 +121,9 @@ namespace TeklaMcp.Tools.Query
                 {
                     ["guids"] = S.Array(S.String("GUID"), "Parts, rebar sets or rebars (1-500)."),
                     ["min_cover_mm"] = S.Number("Minimum cover to check against, mm.", 0),
+                    ["min_cover_top_mm"] = S.Number("Minimum cover to the top faces of the part (outward normal z > 0.7), mm; instead of min_cover_mm there. With any min_cover_<direction>_mm each bar gets cover_by_direction_mm (top, bottom, side) and below_min_at.", 0),
+                    ["min_cover_bottom_mm"] = S.Number("Minimum cover to the bottom faces (normal z < -0.7), mm.", 0),
+                    ["min_cover_side_mm"] = S.Number("Minimum cover to the other (side and end) faces, mm.", 0),
                     ["issues_only"] = S.Boolean("Return only bars with issues. Default true."),
                     ["extensions_are_issues"] = S.Boolean("Default false: a bar that continues into another part (starter bar, lap) is listed in extends_into_parts, not as an issue. true = report it as crosses_part_surface / outside_part.")
                 }, Paging(500)), "guids", "min_cover_mm"),

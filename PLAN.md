@@ -616,3 +616,39 @@ Flow 2 ขั้น:
 - `TeklaMcp.exe --rebar-grades check|add [file]` (`Core/RebarGrades.cs`): เทียบเกรด + ขนาด + usage เพิ่มเฉพาะแถวที่ขาด สำรองไฟล์ก่อนเขียน อ่านกลับ; ไฟล์ stock เป็นของ SYSTEM จึงต้องใช้สิทธิ์ admin
 - installer: task `rebargrades` (ติ๊กไว้) check ก่อน ขอ UAC เฉพาะเมื่อขาด ไม่ลบแถวตอนถอนการติดตั้ง
 - ยังไม่ทดสอบ: ทาง UAC ของ installer และเครื่องอื่น; โมเดลที่มี `rebar_database.inp` ของตัวเอง (โมเดล/XS_PROJECT/XS_FIRM) ไม่เห็นแถวนี้
+
+## 13. รายงานปัญหา Tekla MCP 0.4.2 (`Tekla MCP report.md`, งาน RC-MCP 2026-12-04)
+
+ผู้ใช้สั่ง 2026-12-05: "แก้บั๊กโค้ดก่อน" แล้ว "ทำต่อให้ครบก่อน" (ครบทุกข้อแล้วค่อย commit) ทดสอบบนสำเนา `Rebar-from-MCP` (ผู้ใช้อนุญาต 2026-12-05) ห้ามแก้ RC-MCP และ SSMC_Tekla
+
+### 13.1 ทำแล้ว (2026-12-05, dev build)
+- โค้ด: D-07 (preview ปฏิเสธ view ใน GA), D-08 (ตรวจการปิด drawing, `left_open`), D-09 (เทียบใบที่เปิดกับใบที่ขอ), D-10 (หา mark ที่ Tekla วางที่อื่น), D-13 (preview ตรวจ mark attributes ใน drawing ที่เปิดแบบซ่อน), M-01 (`uda` ของ rebar set + อ่านกลับ), M-06 (`bbox.mode` inside/intersects), M-08 (ข้อความ not found) — `tests\integration\report-fixes.ps1` ผ่าน
+- D-01: spike S22 (`Probe28`): Open API ใส่ reinforcement mark ไม่ได้ (`Mark` ที่ insert เป็น associative note, `LoadAttributes` อ่าน `.note`) → view settings `MOS_marks.vi` (template) ให้ Tekla ใส่ mark MOS เอง (`in_all_views 1`) — `tests\integration\mos-marks.ps1` ผ่าน, ตรวจบนจอแล้ว (mark ครึ่งหนึ่งทับชิ้นงาน ย้ายด้วย `tekla_modify_drawing_objects` ได้)
+
+### 13.2 การตัดสินใจของผู้ใช้ (2026-12-05)
+- M-09 / D-13: คงกฎ D15 (batch หยุดที่ step แรกที่ล้ม) ไม่เพิ่ม `continue_on_error`
+- P-03: batch ยอมให้ `tekla_add_drawing_dimensions` / `tekla_add_drawing_marks` ที่อ้าง `{{stepN.view_key}}` ของ view ที่ batch สร้าง ใน drawing ที่มีอยู่แล้ว (ตรวจแค่ argument); arrange และการแก้ object เดิมยังต้องมี preview
+- D-15: คง `CC_TARGET` ใน MOS แต่ `tekla_check_drawing_marks` เตือนเมื่อระยะจริงของชุดเหล็กต่างจากตัวเลขใน mark
+- D-16: เพิ่ม drawing properties (`.cud`) ที่สร้าง Plan/Front/Section ไม่มี 3D view และใช้ `MOS_marks`
+
+### 13.3 Spike S23 (`Probe29`, Rebar-from-MCP, 2026-12-05; drawing ทดสอบ, ไฟล์ cud ชั่วคราว และคาน MCP_S23_BEAM ลบแล้ว)
+- ทิศมองของ view = −Z ของ `ViewCoordinateSystem` (Z = AxisX × AxisY); section มองตาม Z ของ view ต้นทาง × ทิศเส้นตัด (โมเดล); `RestrictionBox` z = [−depth_up, +depth_down] โดย depth_up อยู่ทางทิศมอง
+- section แสดง rebar set ทุกชุดเต็มทั้ง set แม้ไม่มีเหล็กอยู่ในความลึก (อ่านจาก API; PNG ยังไม่ได้ตรวจ เพราะ section ทดสอบถูก A-A บัง)
+- D-02: `Mark.GetRelatedObjects()` → `ReinforcementSetGroup` → `GetModelIdentifiers` → `SingleRebar.GetRebarSet()`
+- `dv.coord_sys` ของ F1 (คานแนวดิ่ง): 2 = front มอง (0,−1,0) ตั้งตรง, top มอง (−1,0,0) = รูปด้านข้างตั้งตรง; 0/1/6/7 วางนอน
+- GA: `new View(sheet, cs, cs, AABB, "standard").Insert()` ทำงานและอยู่หลัง save + reopen; `Create3dView` ใน GA โยน "This command does not work for GA drawings."
+- `.cud`: `dv.aDrawingViews "type,create,label,attrfile,..."` (1 front, 2 top, 3 back, 4 bottom, 5 end, 7 section, 16 3D; SE_Asia ใช้ create 2 = yes)
+
+### 13.4 ผล (2026-12-05, dev build, ทดสอบบน Rebar-from-MCP ด้วย `tests\integration\report-fixes2.ps1`: 19 ข้อผ่าน, ของทดสอบลบหมด)
+- D-03: section รับ/คืน `look_direction_model` (สลับปลายเส้นตัดเมื่อทิศกลับ, `cut_line_reversed`), อ่านความลึกกลับ; D-06/D-07: kind `model` (ทิศมอง + กล่องโมเดล) ใน GA และ cast unit
+- D-04: **view settings ที่มี `size_mode 1` (เช่น `step_6`) ทำให้ section ยาวเต็มชิ้น (100/100 → 500.5/300.5) และใส่ `RestrictionBox` กลับไม่ติด** สำเนา `step_6` ที่แก้เป็น `size_mode 0` ได้ 100/100 และสียังถูก Open API ไม่มีค่า size mode → ตัดโค้ดใส่กล่องกลับ, preview เตือน, template ไม่แก้
+- D-16: `general.cud` / `general_vertical.cud` (59 ไฟล์ใน deploy) — ไฟล์ `.cud` ที่ deploy ลงโมเดลที่เปิดอยู่ถูกใช้ทันที (F1: front, top, A-A, ไม่มี 3D)
+- D-02/D-15: `marked_sets` / `unmarked_sets`, `spacing_differs` (F1: mark "@ 175" ระยะจริง 172.2)
+- P-02: `tekla_open_drawing show=false`; P-03: batch dims/marks บน view ใหม่ใน drawing เดิม (unit test)
+- M-02: **ตอม่อบนฐาน → Tekla วาง set ชั้นบนที่เหล็กวิ่งแนว x ไว้นอก leg face (z 361 เหนือผิว 300, hook ขึ้น)** ทั้ง outer x/x และ x/y; ไม่มีตอม่อไม่เกิด cover check ไม่เห็นเพราะระยะจากผิวยังเป็น 50 → `CreateSet` กลับ `Reversed` ของ leg face ครั้งเดียวเมื่อไม่มีจุดเหล็กอยู่ในชิ้นแม่ (เตือน), footing preview เตือนเมื่อมีชิ้นตั้งบนผิวบน
+- M-03: preview ของ set covers แสดง `rebar_sets_with_fixed_leg_faces` (offset type ไม่ใช่ from_concrete_cover; footing 4 set)
+- M-05: ปลอก 4 ด้าน SD40 10 (d 12) cover 40: Tekla วางขา 0 และ 3 ชิดผิวกว่าที่ขอ 6 mm, `FixCover` แก้เป็น offset 46 → อ่านกลับ 40 ทุกด้าน (โค้ดเดิมแก้อยู่แล้ว; ไม่รู้ว่ารายงานเห็น +5.5 จากขั้นไหน)
+- M-04 (cover แยกทิศ), M-07 (COG จาก bar centre lines; **Tekla ไม่ให้ COG_X/Z ทั้ง rebar set และ SingleRebar**), M-10 (เตือน set ซ้ำ), M-12 (`copies` คู่ต้นฉบับ/สำเนา; copy ฐานได้ rebar set 4 ชุดตาม)
+- M-11: **Tekla ตรวจ clash เฉพาะของที่เลือกด้วยกัน** batch ที่ตรวจแค่คานใหม่ได้ 0 clash → `with_neighbour_parts` (ชิ้นที่ bbox แตะ, ไม่เพิ่มเหล็กของชิ้นรอบ ๆ) คาน C30 ตัดฐาน C40 → 1 clash
+- ข้อจำกัด API (หลักฐาน): D-11 ตารางใน layout ไม่มี class (S21: มีแค่ `LayoutAttributes.InternalTableLayoutId`); D-14 ไม่มี API export DWG/DXF และ PDF ของ `PrintDrawing` ไม่เขียนไฟล์ (Phase 6) → ใช้ Document manager macro; D-12 กรอบ view รวมเส้นมิติและสัญลักษณ์ section (S21) ผล layout มีกรอบให้แล้ว; D-01 mark ที่ใส่เป็น associative note (S22); size mode ของ view ไม่มีใน `ViewAttributes` (reflection 2026-12-05)
+- ยังไม่ได้ทำ/ไม่ได้ตรวจ: ผลบนจอ Tekla ของ section ที่มีความลึก (D-05), `general.cud` กับชิ้นแนวนอน, การกลับ leg face กับ set หลาย leg face, การเรียกผ่าน MCP ของ session หลัง restart, installer

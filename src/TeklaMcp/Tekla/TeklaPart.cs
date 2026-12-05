@@ -459,6 +459,20 @@ namespace TeklaMcp.Tekla
             TeklaQuery.Each(pt.GetReinforcements()).OfType<TSM.SingleRebar>().Select(b => b.GetRebarSet()).Where(x => x != null)
                       .GroupBy(Guid).ToDictionary(g => g.Key, g => g.Count());
 
+        /// <summary>Report M-03: rebar sets of a part with leg faces whose offset type is not FROM_CONCRETE_COVER; the part cover UDAs do not move those faces.</summary>
+        private static JArray FixedLegFaces(TSM.Part pt)
+        {
+            var r = new JArray();
+            foreach (var s in TeklaQuery.Each(pt.GetReinforcements()).OfType<TSM.SingleRebar>().Select(b => b.GetRebarSet()).Where(x => x != null).GroupBy(Guid).Select(g => g.First()))
+            {
+                if (!s.Select()) continue;
+                var faces = new JArray(s.LegFaces.Select((f, i) => (f, i)).Where(x => x.f.OffsetType != TSM.RebarLegFace.OffsetTypeEnum.FROM_CONCRETE_COVER)
+                                     .Select(x => new JObject { ["index"] = x.i, ["offset_type"] = x.f.OffsetType.ToString().ToLowerInvariant(), ["additional_offset_mm"] = x.f.AdditonalOffset }));
+                if (faces.Count > 0) r.Add(new JObject { ["guid"] = Guid(s), ["leg_faces"] = faces });
+            }
+            return r;
+        }
+
         private JObject SetRebarSetCovers(TSM.Model m, JObject p, bool apply)
         {
             (string cs, Dictionary<string, double> covers) req;
@@ -470,19 +484,21 @@ namespace TeklaMcp.Tekla
             if (bad.Count > 0) throw Invalid("Not concrete parts: " + string.Join(", ", bad.Take(20)));
             var to = new JObject { ["coordinate_system"] = req.cs + " (" + RebarCovers.CoordValue(req.cs) + ")" };
             foreach (var kv in req.covers) to[kv.Key + "_mm"] = kv.Value;
-            var rows = new JArray(); int bars = 0;
+            var rows = new JArray(); int bars = 0, fixedCount = 0;
             foreach (var pt in found.OfType<TSM.Part>())
             {
                 var row = TeklaQuery.Brief(pt);
                 row["from"] = CoverValues(pt); row["to"] = to.DeepClone();
                 int n = TeklaQuery.Each(pt.GetReinforcements()).Count(); row["rebar_objects"] = n; bars += n;
                 row["rebar_set_bars"] = JObject.FromObject(SetBarCounts(pt));
+                var fixedSets = FixedLegFaces(pt); row["rebar_sets_with_fixed_leg_faces"] = fixedSets; fixedCount += fixedSets.Count;
                 rows.Add(row);
             }
             var pv = Preview("Set concrete covers for rebar sets on " + rows.Count + " part(s): " + req.cs + ", " +
                              string.Join(", ", req.covers.Select(kv => kv.Key + " " + kv.Value + " mm")) + ".", new JObject { ["parts"] = rows });
             var w = (JArray)pv["warnings"];
             w.Add("Rebar sets of these parts update at once (spike S19): leg faces with offset type from_concrete_cover take these covers; bar ends follow them for every offset type. " + bars + " rebar object(s) belong to these parts.");
+            if (fixedCount > 0) w.Add(fixedCount + " rebar set(s) have leg faces placed from the leg face (offset type from_legface_bar_edge / _center, as tekla_create_rebar makes them) or from the previous layer: those faces do NOT move to the new covers (Phase 19 test: leg face cover 50 kept); only the bar ends follow. See rebar_sets_with_fixed_leg_faces per part. To use the part covers, recreate the set or change its leg faces to from_concrete_cover in Tekla.");
             if (req.cs == "global") w.Add("Global: sides_mm applies to all vertical faces, also the bar ends along the part.");
             w.Add("Tekla drops bars whose centre would be closer to a face than its cover + d/2 (Phase 19 test: sides 55 on a footing whose edge bars were 61 mm from the side faces " +
                   "removed those edge bars, 9 → 7 and 6 → 4 bars). Apply reports the bar count of every rebar set before and after.");

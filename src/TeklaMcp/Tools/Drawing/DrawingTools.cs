@@ -65,9 +65,10 @@ namespace TeklaMcp.Tools.Drawing
                 r => "Drawing " + r["drawing_id"] + ": " + r["model_object_count"] + " model object(s), " + ((r["views"] as JArray)?.Count.ToString() ?? "?") + " view(s), " + r["up_to_date_status"] + ".");
 
             yield return new WorkerTool(w, "tekla_open_drawing", "Open drawing",
-                "Open a drawing in the Tekla drawing editor (UI only; nothing is saved or changed). Needed before tekla_add_drawing_text. " +
-                "Close it with tekla_close_drawing." + IdNote,
-                S.Object(new JObject { ["drawing_id"] = S.String("drawing_id from tekla_list_drawings.") }, "drawing_id"),
+                "Open a drawing in the Tekla drawing editor (nothing is saved or changed). Needed before tekla_add_drawing_text. " +
+                "show=false opens it without showing it: a drawing session, in which the drawing write tools (views, dimensions, marks, objects, arrange) work in the open drawing " +
+                "instead of opening and closing it on every call. Close it with tekla_close_drawing (save=true keeps the changes)." + IdNote,
+                S.Object(new JObject { ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."), ["show"] = S.Boolean("false = open without showing it (drawing session). Default true.") }, "drawing_id"),
                 "drawing_open", null,
                 r => "Opened drawing " + r["drawing_id"] + ".");
 
@@ -88,7 +89,8 @@ namespace TeklaMcp.Tools.Drawing
             yield return new WorkerTool(w, "tekla_check_drawing_marks", "Check drawing marks",
                 "Per view: parts and rebar shown without a mark, objects with several marks, marks showing \"(?)\" (unknown number), and the number of model objects in the drawing. " +
                 "Empty marks (no content and no position, e.g. MOS-None of REBAR_sequence) do not count: objects with only such marks are listed apart (only_empty_marks). " +
-                "require selects the object types that must have a mark (default part and rebar). Mark text is only checked when Tekla returns it." + IdNote,
+                "require selects the object types that must have a mark (default part and rebar). Mark text is only checked when Tekla returns it. " +
+                "Per view also marked_sets / unmarked_sets (rebar set GUIDs) and spacing_differs (marks whose \"@ n\" differs from the real bar spacing, e.g. MOS shows the target spacing)." + IdNote,
                 S.Object(new JObject
                 {
                     ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."),
@@ -143,13 +145,17 @@ namespace TeklaMcp.Tools.Drawing
                 new[] { "drawing_ids", "set" }, "drawing_modify");
 
             yield return new WorkerWriteTool(w, "tekla_create_drawing_view", "Create drawing view",
-                "Add a view to a drawing: front, top, back, bottom, 3d (of the drawing's objects), section (cut line start_mm -> end_mm in from_view coordinates, depth up/down) " +
-                "or detail (center, boundary point and label point in from_view coordinates). Section and detail need a non-3D from_view. Optional scale and view settings file: it is loaded into the new view " +
-                "with its view filter and object level settings; the result shows rebar_shown (rebar objects and their colours), the only read-back of those settings." + OpenNote + LayoutNote + ObjNote, ToolLevel.Write,
+                "Add a view to a drawing: front, top, back, bottom, 3d (of the drawing's objects; Tekla takes their directions from the drawing's coordinate system, so a footing modelled as a vertical beam gets sideways front/top views), " +
+                "section (cut line start_mm -> end_mm in from_view coordinates, depth up/down), detail (center, boundary point and label point in from_view coordinates) " +
+                "or model (any direction: look_direction_model + a model box, e.g. a plan [0, 0, -1] or an elevation [0, 1, 0]; works in GA and cast unit drawings). " +
+                "A section looks perpendicular to its cut line: give look_direction_model (e.g. [0, 0, -1] = plan looking down) and the server orders start/end; the preview shows the look direction. " +
+                "Every view row gives look_direction_model, sections also depth_up_mm (in the look direction) and depth_down_mm (toward the viewer), all read back. " +
+                "Section and detail need a non-3D from_view. Optional scale and view settings file: it is loaded into the new view " +
+                "with its view filter and object level settings (settings with size_mode 1, e.g. the 3D view settings step_N, size a section or model view to the whole part and its depth is lost; the preview warns, MOS_marks keeps the depth); the result shows rebar_shown (rebar objects and their colours), the only read-back of those settings." + OpenNote + LayoutNote + ObjNote, ToolLevel.Write,
                 new JObject
                 {
                     ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."),
-                    ["kind"] = S.String("View kind.", new[] { "front", "top", "back", "bottom", "3d", "section", "detail" }),
+                    ["kind"] = S.String("View kind.", new[] { "front", "top", "back", "bottom", "3d", "section", "detail", "model" }),
                     ["insertion_point_mm"] = P2("View origin on the sheet (not the frame corner or centre),"),
                     ["scale"] = S.Number("Scale denominator (e.g. 20 for 1:20). Default from the view attributes."),
                     ["view_attributes"] = S.String("View settings file name (.vi, e.g. \"step_2\"), loaded with its view filter and object level settings. A scale given here replaces the file's scale. Default: Tekla's default view settings."),
@@ -157,7 +163,11 @@ namespace TeklaMcp.Tools.Drawing
                     ["start_mm"] = P2("section: cut line start in from_view coordinates,"), ["end_mm"] = P2("section: cut line end,"),
                     ["start_model_mm"] = S.Array(S.Number("mm"), "section: cut line start as a MODEL point [x, y, z] (global mm), instead of start_mm; converted with the from_view's coordinate system (usable before the view exists, e.g. in a batch)."),
                     ["end_model_mm"] = S.Array(S.Number("mm"), "section: cut line end as a model point [x, y, z], instead of end_mm."),
-                    ["depth_up_mm"] = S.Number("section: view depth on one side, mm."), ["depth_down_mm"] = S.Number("section: view depth on the other side, mm."),
+                    ["depth_up_mm"] = S.Number("section: view depth in the look direction (behind the cut), mm."), ["depth_down_mm"] = S.Number("section: view depth toward the viewer, mm."),
+                    ["look_direction_model"] = S.Array(S.Number("-"), "section/model: direction the view looks, model [x, y, z] (e.g. [0, 0, -1] = plan looking down). Section: must be perpendicular to the cut line in the from_view's plane; the server swaps start/end when needed. Model: required."),
+                    ["up_direction_model"] = S.Array(S.Number("-"), "model: model direction shown upwards on the sheet. Default [0, 0, 1], or [0, 1, 0] for a view looking (almost) vertically."),
+                    ["box_min_model_mm"] = S.Array(S.Number("mm"), "model: minimum corner [x, y, z] of the model box the view shows (global mm)."),
+                    ["box_max_model_mm"] = S.Array(S.Number("mm"), "model: maximum corner [x, y, z] of the model box."),
                     ["center_mm"] = P2("detail: center in from_view coordinates,"), ["boundary_mm"] = P2("detail: a point on the detail boundary,"), ["label_mm"] = P2("detail: label position,")
                 }, new[] { "drawing_id", "kind", "insertion_point_mm" }, "drawing_view_create");
 
@@ -168,7 +178,8 @@ namespace TeklaMcp.Tools.Drawing
                     ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."),
                     ["view_keys"] = S.Array(S.String("view_key"), "Views to change (1-50)."),
                     ["set"] = S.Object(new JObject { ["origin_mm"] = P2("New view origin on the sheet,"), ["move_mm"] = P2("Move by"), ["scale"] = S.Number("New scale denominator."),
-                        ["view_attributes"] = S.String("View settings file name (.vi) to load into the views, with view filter and object level settings. Loaded before scale.") }),
+                        ["view_attributes"] = S.String("View settings file name (.vi) to load into the views, with view filter and object level settings. Loaded before scale. " +
+                            "\"MOS_marks\" (template REBAR_sequence) = standard + reinforcement marks with MOS content: Tekla puts its own marks on every rebar object of the view; its scale is 1:20, so give scale to keep yours.") }),
                     ["delete"] = S.Boolean("true = delete the views.")
                 }, new[] { "drawing_id", "view_keys" }, "drawing_view_modify");
 
@@ -213,7 +224,9 @@ namespace TeklaMcp.Tools.Drawing
                 "Add marks in a view to objects without a mark. unmarked_rebar=true without points marks EVERY rebar object of the view that has no mark (up to " + TeklaDrawing.MaxMarks + "): " +
                 "each leader starts on one of its bars inside the view (listed in the preview); on apply the marks are inserted, then moved into a column beside the view's frame (mark_side), mark_gap_mm apart, top to bottom in the order of their leaders. " +
                 "With insertion_point_mm and leader_point_mm (view coordinates) exactly one object must match: one part (part_guids), or the only unmarked part / rebar object. " +
-                "Objects whose marks are all empty (no text, e.g. MOS-None of earlier steps in REBAR_sequence views) are left alone unless mark_empty_marked=true. Optional mark attributes file." + OpenNote + ObjNote, ToolLevel.Write,
+                "Objects whose marks are all empty (no text, e.g. MOS-None of earlier steps in REBAR_sequence views) are left alone unless mark_empty_marked=true. Optional associative note settings (attributes). " +
+                "Marks added through the Open API are associative notes, not Tekla's reinforcement marks; for reinforcement marks with MOS content load view settings " +
+                "MOS_marks (template REBAR_sequence) into the view with tekla_modify_drawing_view." + OpenNote + ObjNote, ToolLevel.Write,
                 new JObject
                 {
                     ["drawing_id"] = S.String("drawing_id from tekla_list_drawings."), ["view_key"] = S.String("View to mark in."),
@@ -224,7 +237,7 @@ namespace TeklaMcp.Tools.Drawing
                     ["mark_side"] = S.String("Without points: \"right\" (default) or \"left\": the side of the view's frame (everything the view draws: parts, dimensions, section symbols, marks) where the column of new marks goes."),
                     ["mark_gap_mm"] = S.Number("Without points: gap between the view's frame and the column and between the marks, paper mm. Default 5. Overlapping new marks and views (also off the sheet) are reported as warnings."),
                     ["mark_empty_marked"] = S.Boolean("Also mark objects whose marks are all empty (no text): Tekla's default rebar marks of a front view, or MOS-None of earlier steps in REBAR_sequence views. Default false."),
-                    ["attributes"] = S.String("Mark attributes file name. Default: Tekla's default for the object.")
+                    ["attributes"] = S.String("Associative note settings file name without extension: Tekla loads <name>.note, not a reinforcement mark file (.rm), so \"MOS\" fails unless MOS.note exists. Checked in the preview. Default: Tekla's default for the object.")
                 }, new[] { "drawing_id", "view_key" }, "drawing_marks_add");
 
             yield return new WorkerWriteTool(w, "tekla_modify_drawing_objects", "Modify drawing objects",

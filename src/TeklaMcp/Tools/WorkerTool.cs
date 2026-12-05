@@ -55,7 +55,9 @@ namespace TeklaMcp.Tools
             ["bbox"] = SchemaBuilder.Object(new JObject
             {
                 ["min"] = SchemaBuilder.Array(SchemaBuilder.Number("mm"), "[x, y, z] minimum corner, global mm"),
-                ["max"] = SchemaBuilder.Array(SchemaBuilder.Number("mm"), "[x, y, z] maximum corner, global mm")
+                ["max"] = SchemaBuilder.Array(SchemaBuilder.Number("mm"), "[x, y, z] maximum corner, global mm"),
+                ["mode"] = SchemaBuilder.String("intersects (default, Tekla's own box selection): every object whose bounding box touches the box, so also objects that reach outside it. " +
+                    "inside: only objects whose solid bounding box lies completely inside (0.5 mm tolerance); objects without a solid (components, welds, grids) are left out.", new[] { "intersects", "inside" })
             }, "min", "max")
         };
 
@@ -69,6 +71,7 @@ namespace TeklaMcp.Tools
             {
                 foreach (var k in new[] { "min", "max" })
                     if (!(bb[k] is JArray p) || p.Count != 3) throw new TeklaException("invalid_arguments", "bbox." + k + " must be [x, y, z] in mm.");
+                if (bb["mode"] != null && (string)bb["mode"] != "intersects" && (string)bb["mode"] != "inside") throw new TeklaException("invalid_arguments", "bbox.mode must be \"intersects\" or \"inside\".");
                 w["bbox"] = bb.DeepClone();
             }
             var f = new JObject();

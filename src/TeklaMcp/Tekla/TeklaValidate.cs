@@ -150,12 +150,30 @@ namespace TeklaMcp.Tekla
                     objs = found;
                 }
                 else objs = TeklaQuery.Filtered(m, a).Select(x => x.obj).ToList();
+                var skipped = new JObject();
+                if ((bool?)a["with_father_parts"] == true)
+                {
+                    // report M-11 (batch clash check): new rebar is checked against the part it is in; modifiers and other non-solid objects are left out
+                    foreach (var grp in objs.Where(o => !IsSolid(o)).GroupBy(o => o.GetType().Name)) skipped[grp.Key] = grp.Count();
+                    objs = objs.Where(IsSolid).ToList();
+                    foreach (var f in objs.Select(FatherPart).Where(x => x != null).ToList())
+                        if (!objs.Any(o => o.Identifier.GUID == f.Identifier.GUID)) objs.Add(f);
+                }
                 if (objs.Count == 0) throw new TeklaException("invalid_arguments", "No objects to check.");
                 // Phase 15 test 2026-11-29: with too many bars the time limit does not help. Tekla keeps computing with the API blocked
                 // (the slab alone, 10106 bars in a few sets, > 60 s), so the number of bars is limited before Tekla is asked.
                 int bars = AddChildren(objs, (bool?)a["include_rebar"] ?? false, (bool?)a["include_bolts"] ?? false, TeklaText.MaxClashBars,
                     "More than " + TeklaText.MaxClashBars + " bars to check (all bars of each rebar set count). Tekla can stop responding for minutes; nothing was started. " +
                     "Check fewer parts at a time (filter, bbox or guids). Rebar in a single part above the limit cannot be checked here.");
+                // report M-11: Tekla checks only the selected objects against each other, so a batch's new objects need the parts around them (their rebar is not added)
+                int neighbours = 0;
+                if ((bool?)a["with_neighbour_parts"] == true)
+                    foreach (var pt in objs.OfType<TSM.Part>().ToList())
+                    {
+                        var s = pt.GetSolid();
+                        foreach (var n in TeklaQuery.Each(m.GetModelObjectSelector().GetObjectsByBoundingBox(s.MinimumPoint, s.MaximumPoint)).OfType<TSM.Part>())
+                            if (!objs.Any(o => o.Identifier.GUID == n.Identifier.GUID)) { objs.Add(n); neighbours++; }
+                    }
                 var checkedTypes = new JObject();
                 foreach (var grp in objs.GroupBy(o => o is TSM.Part ? "part" : o is TSM.RebarSet ? "rebar_set" : o is TSM.Reinforcement ? "rebar" : o is TSM.BoltGroup ? "bolt" : "other")) checkedTypes[grp.Key] = grp.Count();
 
@@ -204,6 +222,8 @@ namespace TeklaMcp.Tekla
                     ["offset"] = offset,
                     ["items"] = new JArray(list.Skip(offset).Take(limit).Select(c => ClashRow(m, c)))
                 };
+                if (skipped.Count > 0) r["skipped_types"] = skipped;
+                if ((bool?)a["with_neighbour_parts"] == true) r["neighbour_parts_added"] = neighbours;
                 if (!finished) r["warning"] = "Clash check did not finish within " + wait + " s and was stopped; results are partial. Check fewer objects or raise teklaTimeoutSeconds.";
                 return r;
             });
@@ -232,6 +252,15 @@ namespace TeklaMcp.Tekla
                 if (bolts) foreach (var b in TeklaQuery.Each(p.GetBolts())) Add(b);
             }
             return bars;
+        }
+
+        private static bool IsSolid(TSM.ModelObject o) => o is TSM.Part || o is TSM.Reinforcement || o is TSM.RebarSet || o is TSM.BoltGroup;
+
+        /// <summary>The part a rebar object is in (a set through its first bar: spike S9, the set's FatherPart can stay null).</summary>
+        private static TSM.Part FatherPart(TSM.ModelObject o)
+        {
+            if (o is TSM.RebarSet s) o = TeklaQuery.Each(s.GetReinforcements()).OfType<TSM.Reinforcement>().FirstOrDefault();
+            return (o as TSM.Reinforcement)?.Father as TSM.Part;
         }
 
         private static JObject ClashRow(TSM.Model m, TSM.ClashCheckData c)

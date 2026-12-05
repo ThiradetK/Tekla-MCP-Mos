@@ -66,10 +66,11 @@ namespace TeklaMcp.Tekla
             var d = Find(dh, (string)a["drawing_id"]);
             var src = Active(dh) is TSD.Drawing act && Id(act) == Id(d) ? act : d;
             var require = a["require"]?.Values<string>().ToList() ?? new List<string> { "part", "rebar" };
-            var result = new JArray(); int missing = 0, multi = 0, unknown = 0, onlyEmpty = 0, emptyMarks = 0;
+            var result = new JArray(); int missing = 0, multi = 0, unknown = 0, onlyEmpty = 0, emptyMarks = 0, spacingDiffers = 0, unmarkedSets = 0;
             foreach (var v in Views(src))
             {
-                var unmarked = new JArray(); var doubled = new JArray(); var q = new JArray(); var emptyOnly = new JArray();
+                var unmarked = new JArray(); var doubled = new JArray(); var q = new JArray(); var emptyOnly = new JArray(); var spacing = new JArray();
+                var sets = new Dictionary<string, bool>();   // rebar set (or group / bar) GUID -> has a mark in this view
                 int checkedObjs = 0;
                 var objs = ViewObjects(v); var inView = MarksOf(objs);
                 foreach (var (o, key) in objs)
@@ -80,24 +81,32 @@ namespace TeklaMcp.Tekla
                         if (inView.Any(y => y.empty && y.m.IsSameDatabaseObject(o))) { emptyMarks++; continue; }
                         string text = MarkText((TSD.Mark)o);
                         if (text.Contains("(?)")) q.Add(new JObject { ["object_id"] = key, ["mark_text"] = text });
+                        if (MarkSpacing(m, (TSD.Mark)o, text) is JObject sp) { sp.AddFirst(new JProperty("mark_text", text)); sp.AddFirst(new JProperty("object_id", key)); spacing.Add(sp); }
                         continue;
                     }
                     if (!require.Contains(kind)) continue;
                     checkedObjs++;
                     var row = ObjRow(m, o, key, kind, inView); int marks = (int)row["marks"];
                     if (marks == 0) (row["empty_marks"] != null ? emptyOnly : unmarked).Add(row); else if (marks > 1) doubled.Add(row);
+                    if (kind == "rebar" && (string)row["model_guid"] is string g) sets[g] = (sets.TryGetValue(g, out bool had) && had) || marks > 0;
                 }
-                missing += unmarked.Count; multi += doubled.Count; unknown += q.Count; onlyEmpty += emptyOnly.Count;
-                result.Add(new JObject { ["view_key"] = ViewKey(v), ["checked_objects"] = checkedObjs, ["without_mark"] = unmarked, ["only_empty_marks"] = emptyOnly, ["several_marks"] = doubled, ["marks_with_unknown_number"] = q });
+                missing += unmarked.Count; multi += doubled.Count; unknown += q.Count; onlyEmpty += emptyOnly.Count; spacingDiffers += spacing.Count; unmarkedSets += sets.Count(x => !x.Value);
+                result.Add(new JObject
+                {
+                    ["view_key"] = ViewKey(v), ["checked_objects"] = checkedObjs, ["without_mark"] = unmarked, ["only_empty_marks"] = emptyOnly, ["several_marks"] = doubled, ["marks_with_unknown_number"] = q,
+                    ["marked_sets"] = new JArray(sets.Where(x => x.Value).Select(x => x.Key)), ["unmarked_sets"] = new JArray(sets.Where(x => !x.Value).Select(x => x.Key)), ["spacing_differs"] = spacing
+                });
             }
             var ids = dh.GetModelObjectIdentifiers(d);
             return new JObject
             {
                 ["drawing"] = Row(d, Active(dh)), ["require"] = new JArray(require),
-                ["counts"] = new JObject { ["without_mark"] = missing, ["only_empty_marks"] = onlyEmpty, ["several_marks"] = multi, ["marks_with_unknown_number"] = unknown, ["empty_marks"] = emptyMarks, ["model_objects_in_drawing"] = ids.Count },
+                ["counts"] = new JObject { ["without_mark"] = missing, ["only_empty_marks"] = onlyEmpty, ["several_marks"] = multi, ["marks_with_unknown_number"] = unknown, ["empty_marks"] = emptyMarks, ["unmarked_sets"] = unmarkedSets, ["spacing_differs"] = spacingDiffers, ["model_objects_in_drawing"] = ids.Count },
                 ["views"] = result,
                 ["note"] = "Mark text is read only when Tekla returns it (marks Tekla created itself often read empty), so marks_with_unknown_number may be incomplete. " +
-                           "Empty marks (no content and no position, e.g. MOS-None of REBAR_sequence on bars of earlier steps) show nothing and do not count as marks: objects that have only such marks are listed under only_empty_marks, not without_mark."
+                           "Empty marks (no content and no position, e.g. MOS-None of REBAR_sequence on bars of earlier steps) show nothing and do not count as marks: objects that have only such marks are listed under only_empty_marks, not without_mark. " +
+                           "marked_sets / unmarked_sets: rebar sets (or groups / single bars) shown in the view, by model GUID; a set counts as marked when one of its rebar objects has a mark. " +
+                           "spacing_differs: marks whose \"@ n\" differs by more than 1 mm from the spacing of the bars they mark (e.g. MOS shows the target spacing CC_TARGET, Tekla spreads the bars evenly)."
             };
         }
 
@@ -110,8 +119,11 @@ namespace TeklaMcp.Tekla
             RefuseOtherOpen(dh, d);
             if (d.UpToDateStatus != TSD.DrawingUpToDateStatus.DrawingIsUpToDate) throw Invalid("The drawing is not up to date (" + d.UpToDateStatus + "); update it first (tekla_update_drawings).");
             string kind = ((string)p["kind"] ?? "").ToLowerInvariant();
-            var kinds = new[] { "front", "top", "back", "bottom", "3d", "section", "detail" };
+            var kinds = new[] { "front", "top", "back", "bottom", "3d", "section", "detail", "model" };
             if (!kinds.Contains(kind)) throw Invalid("kind must be one of " + string.Join(", ", kinds) + ".");
+            // report D-07: apply failed with "This command does not work for GA drawings" (top, 3d) and left the GA open
+            if (d is TSD.GADrawing && kind != "section" && kind != "detail" && kind != "model")
+                throw Invalid("Tekla cannot create a " + kind + " view in a GA drawing (it refuses with \"This command does not work for GA drawings\"); use kind \"model\" (look_direction_model + a model box, e.g. a plan at a level). Section and detail views from a GA view are not tested.");
             var ins = Pt2(p, "insertion_point_mm");
             var planned = new JObject { ["drawing_id"] = Id(d), ["kind"] = kind, ["insertion_point_mm"] = P2(ins) };
             if (p["scale"] != null) planned["scale"] = Positive((double?)p["scale"], "scale");
@@ -131,20 +143,51 @@ namespace TeklaMcp.Tekla
                         planned["start_mm"] = P2(toView.Transform(Pt3(p, "start_model_mm"))); planned["end_mm"] = P2(toView.Transform(Pt3(p, "end_model_mm")));
                     }
                     else { planned["start_mm"] = P2(Pt2(p, "start_mm")); planned["end_mm"] = P2(Pt2(p, "end_mm")); }
-                    if (TeklaWrite.Dist(Pt2(planned, "start_mm"), Pt2(planned, "end_mm")) < 1) throw Invalid("The section cut line has no length in the from_view (start and end coincide in its coordinates).");
+                    T3D.Point s = Pt2(planned, "start_mm"), e = Pt2(planned, "end_mm");
+                    if (TeklaWrite.Dist(s, e) < 1) throw Invalid("The section cut line has no length in the from_view (start and end coincide in its coordinates).");
+                    var fcs = from.DisplayCoordinateSystem;
+                    var look = ViewMath.SectionLook(D3(fcs.AxisX), D3(fcs.AxisY), s.X, s.Y, e.X, e.Y);
+                    // report D-03: the look direction follows start -> end; with look_direction_model the server picks the order
+                    if (p["look_direction_model"] != null)
+                    {
+                        var want = Dir3(p, "look_direction_model"); double k = ViewMath.Dot(look, want);
+                        if (Math.Abs(k) < 0.99) throw Invalid("A section along this cut line looks along " + J3(look).ToString(Newtonsoft.Json.Formatting.None) + " or the opposite (perpendicular to the cut line, in the from_view's plane), not along look_direction_model " + J3(want).ToString(Newtonsoft.Json.Formatting.None) + ".");
+                        if (k < 0)
+                        {
+                            foreach (var (a, b) in new[] { ("start_mm", "end_mm"), ("start_model_mm", "end_model_mm") })
+                                if (planned[a] != null) { var t = planned[a]; planned[a] = planned[b]; planned[b] = t; }
+                            look = new[] { -look[0], -look[1], -look[2] }; planned["cut_line_reversed"] = true;
+                        }
+                    }
+                    planned["look_direction_model"] = J3(look);
                     planned["depth_up_mm"] = NonNegative((double?)p["depth_up_mm"], "depth_up_mm"); planned["depth_down_mm"] = NonNegative((double?)p["depth_down_mm"], "depth_down_mm");
                 }
                 else { planned["center_mm"] = P2(Pt2(p, "center_mm")); planned["boundary_mm"] = P2(Pt2(p, "boundary_mm")); planned["label_mm"] = P2(Pt2(p, "label_mm")); }
             }
-            var preview = Preview("Create a " + kind + " view in drawing " + Id(d) + " at sheet [" + ins.X + ", " + ins.Y + "] mm.", planned);
-            if (planned["view_attributes"] != null && ViewSettingsWarning(_session.RequireModel(), (string)planned["view_attributes"]) is string vw) ((JArray)preview["warnings"]).Add(vw);
+            double[][] axes = null, box = null; double[] origin = null;
+            if (kind == "model")
+            {
+                // report D-06/D-07, spike S23: new View(sheet, system, system, box).Insert() works in GA and cast unit drawings and survives save + reopen
+                var look = Dir3(p, "look_direction_model");
+                axes = ViewMath.Axes(look, p["up_direction_model"] != null ? Dir3(p, "up_direction_model") : ViewMath.DefaultUp(look)) ?? throw Invalid("up_direction_model must not be parallel to look_direction_model.");
+                T3D.Point lo = Pt3(p, "box_min_model_mm"), hi = Pt3(p, "box_max_model_mm");
+                if (hi.X - lo.X < 1 || hi.Y - lo.Y < 1 || hi.Z - lo.Z < 1) throw Invalid("box_max_model_mm must be larger than box_min_model_mm in x, y and z (mm).");
+                origin = new[] { (lo.X + hi.X) / 2, (lo.Y + hi.Y) / 2, (lo.Z + hi.Z) / 2 };
+                box = ViewMath.BoxInView(new[] { lo.X, lo.Y, lo.Z }, new[] { hi.X, hi.Y, hi.Z }, origin, axes[0], axes[1]);
+                planned["look_direction_model"] = J3(look); planned["up_direction_model"] = J3(axes[1]); planned["view_x_axis_model"] = J3(axes[0]);
+                planned["box_min_model_mm"] = P3(lo); planned["box_max_model_mm"] = P3(hi);
+            }
+            else if (kind != "section" && (p["look_direction_model"] != null || p["box_min_model_mm"] != null)) throw Invalid("look_direction_model is for section and model views, box_min/max_model_mm for model views.");
+            var preview = Preview("Create a " + kind + " view in drawing " + Id(d) + " at sheet [" + ins.X + ", " + ins.Y + "] mm" +
+                (planned["look_direction_model"] != null ? ", looking along " + planned["look_direction_model"].ToString(Newtonsoft.Json.Formatting.None) + " (model)" : "") + ".", planned);
+            if (planned["view_attributes"] != null && ViewSettingsWarning(_session.RequireModel(), (string)planned["view_attributes"], kind == "section" || kind == "model") is string vw) ((JArray)preview["warnings"]).Add(vw);
             NoteOpen(preview, dh);
             if (!apply) return preview;
 
             string id = Id(d);
             var beforeKeys = new HashSet<string>(Views(d).Select(ViewKey));
             var mism = new JArray(); string newKey = null;
-            Edit(dh, d, ad =>
+            var layout = Edit(dh, d, mism, ad =>
             {
                 // Tekla may change the Point objects it is given, so the ones used for the comparison are never passed in
                 var at = Pt2(p, "insertion_point_mm");
@@ -161,6 +204,11 @@ namespace TeklaMcp.Tekla
                         ok = TSD.View.CreateSectionView(ViewByKey(ad, (string)planned["from_view_key"]), Pt2(planned, "start_mm"), Pt2(planned, "end_mm"), at,
                             (double)planned["depth_up_mm"], (double)planned["depth_down_mm"], va, new TSD.SectionMarkBase.SectionMarkAttributes(), out v, out TSD.SectionMark _);
                         break;
+                    case "model":
+                        Func<T3D.CoordinateSystem> cs = () => new T3D.CoordinateSystem(new T3D.Point(origin[0], origin[1], origin[2]), new T3D.Vector(axes[0][0], axes[0][1], axes[0][2]), new T3D.Vector(axes[1][0], axes[1][1], axes[1][2]));
+                        v = new TSD.View(ad.GetSheet(), cs(), cs(), new T3D.AABB(new T3D.Point(box[0][0], box[0][1], box[0][2]), new T3D.Point(box[1][0], box[1][1], box[1][2])));
+                        ok = v.Insert() && ad.CommitChanges() && v.Select();
+                        break;
                     default:
                         ok = TSD.View.CreateDetailView(ViewByKey(ad, (string)planned["from_view_key"]), Pt2(planned, "center_mm"), Pt2(planned, "boundary_mm"), Pt2(planned, "label_mm"), at,
                             va, new TSD.DetailMark.DetailMarkAttributes(), out v, out TSD.DetailMark _);
@@ -174,7 +222,7 @@ namespace TeklaMcp.Tekla
                     if (!ad.CommitChanges() || !v.Select()) throw new TeklaException("modify_failed", "Could not read the new view back after loading its settings.");
                 }
                 if (!SetView(ad, v, (double?)planned["scale"], Pt2(p, "insertion_point_mm"))) throw new TeklaException("insert_failed", "View.Modify returned false for the new view.");
-            });
+            }, layout: true);
             var d2 = After(dh, id);
             var added = Views(d2).Where(v => !beforeKeys.Contains(ViewKey(v))).ToList();
             if (added.Count != 1) mism.Add("expected 1 new view, found " + added.Count);
@@ -185,11 +233,15 @@ namespace TeklaMcp.Tekla
                 string type = added[0].ViewType.ToString().TrimStart('_');
                 if (!type.StartsWith(kind, StringComparison.OrdinalIgnoreCase)) mism.Add("view type read back " + type);
                 if (planned["scale"] != null && Math.Abs(added[0].Attributes.Scale - (double)planned["scale"]) > 1e-6) mism.Add("scale read back 1:" + added[0].Attributes.Scale);
+                if (planned["look_direction_model"] is JArray want && ViewMath.Dot(Look(added[0]), want.Values<double>().ToArray()) < 0.99) mism.Add("look direction read back " + J3(Look(added[0])).ToString(Newtonsoft.Json.Formatting.None));
+                if (kind == "section" && Depths(added[0]) is JObject dep && (Math.Abs((double)dep["depth_up_mm"] - (double)planned["depth_up_mm"]) > 1 || Math.Abs((double)dep["depth_down_mm"] - (double)planned["depth_down_mm"]) > 1))
+                    mism.Add("depth read back up " + dep["depth_up_mm"] + " / down " + dep["depth_down_mm"] + " mm");
             }
             var r = Applied("Created a " + kind + " view" + (newKey != null ? " " + newKey : "") + ".", new[] { id }, new JArray(added.Select(ViewRow)), mism);
             r["view_key"] = newKey;
-            r["not_read_back"] = new JArray("view filter and object level settings (only their effect: rebar_shown)", "section line and depths", "detail points");
-            return WithLayout(r, dh, id);
+            r["not_read_back"] = new JArray("view filter and object level settings (only their effect: rebar_shown)", "section line position", "detail points");
+            if (kind == "section") r["note"] = "The section view lists every rebar set of the drawing as a whole, also sets without a bar within depth_up_mm / depth_down_mm (spike S23).";
+            return WithLayout(r, layout);
         }
 
         private JObject ModifyViews(JObject p, bool apply)
@@ -222,12 +274,12 @@ namespace TeklaMcp.Tekla
             // deleting a detail view also removed its detail mark in the front view (apply test); the API does not link a mark to its view
             var symbols = delete ? Symbols(src).Where(k => !keys.Any(x => k.StartsWith(x + "/"))).ToList() : new List<string>();
             if (delete) preview["marks_in_other_views_may_be_deleted"] = new JArray(symbols);
-            if (set?["view_attributes"] != null && ViewSettingsWarning(_session.RequireModel(), (string)set["view_attributes"]) is string vw) ((JArray)preview["warnings"]).Add(vw);
+            if (set?["view_attributes"] != null && ViewSettingsWarning(_session.RequireModel(), (string)set["view_attributes"], views.Any(v => v.ViewType == TSD.View.ViewTypes.SectionView || v.ViewType == TSD.View.ViewTypes.ModelView)) is string vw) ((JArray)preview["warnings"]).Add(vw);
             NoteOpen(preview, dh);
             if (!apply) return preview;
 
             string id = Id(d); var mism = new JArray();
-            Edit(dh, d, ed =>
+            var layout = Edit(dh, d, mism, ed =>
             {
                 foreach (var c in changes.OfType<JObject>())
                 {
@@ -239,7 +291,7 @@ namespace TeklaMcp.Tekla
                     if (c["view_attributes"] != null) { LoadViewSettings(v, (string)c["view_attributes"]["to"]); if (!ed.CommitChanges() || !v.Select()) mism.Add((string)c["view_key"] + ": not read back after loading view settings"); }
                     if (!SetView(ed, v, (double?)c["scale"]?["to"], to)) mism.Add((string)c["view_key"] + ": Modify returned false");
                 }
-            });
+            }, layout: true);
             var d2 = After(dh, id); var now = Views(d2).ToList(); var rows = new JArray();
             foreach (var c in changes.OfType<JObject>())
             {
@@ -253,7 +305,7 @@ namespace TeklaMcp.Tekla
             }
             var result = Applied((delete ? "Deleted " : "Modified ") + views.Count + " view(s).", new[] { id }, rows, mism);
             if (delete) { var left = new HashSet<string>(Symbols(d2)); result["deleted_marks_in_other_views"] = new JArray(symbols.Where(k => !left.Contains(k))); }
-            return WithLayout(result, dh, id);
+            return WithLayout(result, layout);
         }
 
         /// <summary>In one Modify Tekla scales about the frame centre and ignores the origin (apply test), so scale is set first and the origin after it.</summary>
@@ -312,7 +364,7 @@ namespace TeklaMcp.Tekla
 
             string id = Id(d); var mism = new JArray();
             var before = ViewObjects(v).Where(x => x.o is TSD.StraightDimensionSet).Select(x => LineKey((TSD.StraightDimensionSet)x.o)).ToList();
-            Edit(dh, d, ed =>
+            Edit(dh, d, mism, ed =>
             {
                 var pl = new TSD.PointList(); foreach (var q in pts) pl.Add(new T3D.Point(q.X, q.Y, 0));
                 var h = new TSD.StraightDimensionSetHandler();
@@ -386,8 +438,16 @@ namespace TeklaMcp.Tekla
             };
             if (auto) { planned["mark_side"] = side; planned["mark_gap_mm"] = gap; }
             if (p["attributes"] != null) planned["attributes"] = (string)p["attributes"];
+            // the first object apply would mark, found again in the opened drawing (enumeration order differs between closed and open)
+            string attrUnchecked = planned["attributes"] == null ? null : CheckMarkAttributes(dh, d, (string)planned["attributes"], (string)placedPlan[0].Row["type"], ad =>
+            {
+                var av = ViewByKey(ad, ViewKey(v));
+                var t = Targets(m, av, guids, unmarkedParts, unmarkedRebar, new List<JObject>(), withEmpty);
+                return t.Count == 0 ? null : ViewObjects(av).First(x => x.key == (string)t[0]["object_id"]).o;
+            });
             var preview = Preview("Add " + placedPlan.Count + " mark(s) in view " + ViewKey(v) + " of drawing " + Id(d) + ".", planned);
             var warn = (JArray)preview["warnings"];
+            if (attrUnchecked != null) warn.Add(attrUnchecked);
             var notPlaced = plan.Where(x => x.Leader == null).ToList();
             if (notPlaced.Count > 0) { warn.Add(notPlaced.Count + " rebar object(s) without a mark have no bar inside the view's extent and get no mark."); preview["not_placed"] = new JArray(notPlaced.Select(x => x.Row)); }
             if (onlyEmpty != null) { warn.Add(onlyEmpty + "."); preview["only_empty_marks"] = new JArray(hidden); }
@@ -399,7 +459,7 @@ namespace TeklaMcp.Tekla
             // Rebar set objects have no id or position, and enumeration order differs between the closed and the open drawing, so the targets are
             // found again (same rule) in the opened drawing and matched to the plan by the model bars they show.
             string id = Id(d), key = ViewKey(v); var mism = new JArray(); int inserted = 0, unsized = 0; var overlaps = new List<string>(); var crossings = new List<string>(); string noOverlapCheck = null;
-            Edit(dh, d, ad =>
+            var layout = Edit(dh, d, mism, ad =>
             {
                 var av = ViewByKey(ad, key);
                 var objs = ViewObjects(av).ToDictionary(x => x.key, x => x.o);
@@ -465,7 +525,7 @@ namespace TeklaMcp.Tekla
                     }
                     overlaps.AddRange(DrawingLayout.Overlaps(boxes, "marks"));
                 }
-            });
+            }, layout: auto);
             var v2 = ViewByKey(After(dh, id), key);
             var skip = new HashSet<string>(notPlaced.Select(x => x.Sig));
             var v2objs = ViewObjects(v2);
@@ -490,10 +550,26 @@ namespace TeklaMcp.Tekla
             if (unsized > 0) warnings.Add(unsized + " new mark(s) read no size from Tekla and were placed as if they had none: check them.");
             result["warnings"] = warnings;
             // the column can reach past the view's frame, onto other views or off the sheet
-            return auto ? WithLayout(result, dh, id) : result;
+            return auto ? WithLayout(result, layout) : result;
         }
 
         public const int MaxMarks = 100;
+
+        /// <summary>
+        /// Loads the mark attributes as apply does, so a file Tekla cannot load is refused in the preview and not halfway through a batch (report D-13:
+        /// three dimension steps were applied before the mark step failed). Tekla loads them only in an open drawing (closed: "Unsupported type!
+        /// UNKNOWN"), so a closed drawing is opened without being shown and closed without saving. Returns a warning when there was nothing to try it on.
+        /// </summary>
+        private static string CheckMarkAttributes(TSD.DrawingHandler dh, TSD.Drawing d, string name, string type, Func<TSD.Drawing, TSD.DrawingObject> first)
+        {
+            bool? Load(TSD.Drawing ad) => first(ad) is TSD.ModelObject o ? new TSD.Mark(o).Attributes.LoadAttributes(name) : (bool?)null;
+            bool? loaded; string still = null;
+            if (Active(dh) is TSD.Drawing act) loaded = Load(act);
+            else { var ad = OpenHidden(dh, d); try { loaded = Load(ad); } finally { still = CloseChecked(dh, false); } }
+            if (still != null) throw new TeklaException("tekla_error", "The drawing was opened without being shown to check mark attributes '" + name + "'. " + still);
+            if (loaded == false) throw Invalid("Mark attributes '" + name + "' could not be loaded for a " + type + " mark (Tekla's LoadAttributes returned false in the opened drawing), so apply would fail. Nothing was changed.");
+            return loaded == null ? "Mark attributes '" + name + "' were not checked: the opened drawing showed no object to mark (it changed since it was read?)." : null;
+        }
 
         private sealed class Placed { public JObject Row; public string Sig; public T3D.Point Leader, Ins; }
 
@@ -607,14 +683,15 @@ namespace TeklaMcp.Tekla
                 changes.Add(c);
             }
             // the read-back finds a moved object by its new id, so that id must be free
-            var taken = MoveConflict(AllObjects(Current(dh, d)).Select(x => x.key), changes.OfType<JObject>().Where(c => c["point_mm"] != null).Select(MovedKey));
+            var beforeKeys = AllObjects(Current(dh, d)).Select(x => x.key).ToList();
+            var taken = MoveConflict(beforeKeys, changes.OfType<JObject>().Where(c => c["point_mm"] != null).Select(MovedKey));
             if (taken != null) throw Invalid("The move ends at " + taken + ", which is already used by an object or by another move in this call, so the result could not be checked. Use another move_mm.");
             var preview = Preview("Modify " + objs.Count + " drawing object(s) in " + Id(d) + ".", new JObject { ["changes"] = changes });
             NoteOpen(preview, dh);
             if (!apply) return preview;
 
             string id = Id(d); var mism = new JArray();
-            Edit(dh, d, ed =>
+            Edit(dh, d, mism, ed =>
             {
                 var cur = ObjectsByIds(ed, p);
                 for (int i = 0; i < cur.Count; i++)
@@ -628,11 +705,19 @@ namespace TeklaMcp.Tekla
             });
             // read back by the new position-based id
             var d2 = After(dh, id); var rows = new JArray();
+            var after = AllObjects(d2).ToList();
+            var fresh = NewIndexes(beforeKeys, after.Select(x => x.key)).Select(i => after[i].key).ToList();
             foreach (var c in changes.OfType<JObject>())
             {
                 string key = c["point_mm"] != null ? MovedKey(c) : (string)c["object_id"];
-                var hit = AllObjects(d2).Where(x => x.key == key).ToList();
-                if (hit.Count != 1) { mism.Add(key + " not found after apply"); continue; }
+                var hit = after.Where(x => x.key == key).ToList();
+                if (hit.Count != 1)
+                {
+                    string moved = c["point_mm"] != null ? MovedElsewhere(key, fresh) : null;
+                    mism.Add(key + " not found after apply" + (moved != null ? "; Tekla placed it at " + moved + " (its id now)" : ""));
+                    if (moved != null) { var o2 = after.First(x => x.key == moved).o; rows.Add(ObjRow(null, o2, moved, ObjKind(o2))); }
+                    continue;
+                }
                 var o = hit[0].o; rows.Add(ObjRow(null, o, key, ObjKind(o)));
                 if (c["distance_mm"] != null && Math.Abs(((TSD.StraightDimensionSet)o).Distance - (double)c["distance_mm"]["to"]) > 0.5) mism.Add(key + " distance read back " + ((TSD.StraightDimensionSet)o).Distance);
                 if (c["text"] != null && ((TSD.Text)o).TextString != (string)c["text"]["to"]) mism.Add(key + " text read back '" + ((TSD.Text)o).TextString + "'");
@@ -645,6 +730,14 @@ namespace TeklaMcp.Tekla
         {
             string key = (string)change["object_id"]; var to = (JArray)change["point_mm"]["to"];
             return key.Substring(0, key.LastIndexOf('@') + 1) + R((double)to[0]) + "," + R((double)to[1]);
+        }
+
+        /// <summary>The one new id with the view and kind of a moved object that is not at its planned id (Tekla placed it elsewhere, report D-10), else null.</summary>
+        internal static string MovedElsewhere(string plannedKey, IEnumerable<string> newKeys)
+        {
+            string prefix = plannedKey.Substring(0, plannedKey.LastIndexOf('@') + 1);
+            var hit = newKeys.Where(k => k != plannedKey && k.StartsWith(prefix, StringComparison.Ordinal)).Distinct().ToList();
+            return hit.Count == 1 ? hit[0] : null;
         }
 
         /// <summary>The first target id that already exists or is used twice, else null.</summary>
@@ -665,7 +758,7 @@ namespace TeklaMcp.Tekla
             NoteOpen(preview, dh);
             if (!apply) return preview;
             string id = Id(d); var mism = new JArray();
-            Edit(dh, d, ed => { foreach (var (o, key, _) in ObjectsByIds(ed, p)) if (!o.Delete()) mism.Add(key + ": Delete returned false"); });
+            Edit(dh, d, mism, ed => { foreach (var (o, key, _) in ObjectsByIds(ed, p)) if (!o.Delete()) mism.Add(key + ": Delete returned false"); });
             var left = new HashSet<string>(AllObjects(After(dh, id)).Select(x => x.key));
             foreach (var (_, key, _) in objs) if (left.Contains(key)) mism.Add(key + " still exists after delete");
             return Applied("Deleted " + objs.Count + " drawing object(s).", new[] { id }, new JArray(), mism);
@@ -686,7 +779,7 @@ namespace TeklaMcp.Tekla
             NoteOpen(preview, dh);
             if (!apply) return preview;
             string id = Id(d); var mism = new JArray(); var changes = new JArray();
-            Edit(dh, d, ed =>
+            var lay = Edit(dh, d, mism, ed =>
             {
                 if (layout != null) { if (!ed.Layout.LoadAttributes(layout)) mism.Add("Layout.LoadAttributes('" + layout + "') returned false (check the file name)"); if (!ed.Modify()) mism.Add("Drawing.Modify returned false"); }
                 var start = Views(ed).Select(v => (v, key: ViewKey(v), scale: v.Attributes.Scale)).ToList();
@@ -710,13 +803,13 @@ namespace TeklaMcp.Tekla
                     if (x < -0.5 || y < -0.5 || x + v.Width > sheet.Width + 0.5 || y + v.Height > sheet.Height + 0.5)
                         mism.Add(ViewKey(v) + " is not completely on the sheet (" + R(sheet.Width) + " x " + R(sheet.Height) + " mm): frame " + R(x) + "," + R(y) + " to " + R(x + v.Width) + "," + R(y + v.Height));
                 }
-            });
+            }, layout: true);
             var d2 = After(dh, id);
             var r = Applied("Arranged drawing " + id + ".", new[] { id }, new JArray(Views(d2).Select(ViewRow)), mism);
             r["drawing"] = Row(d2, Active(dh));
             r["changed_views"] = changes;
             r["note"] = "Tekla does not move views with fixed_placing = true.";
-            return WithLayout(r, dh, id);
+            return WithLayout(r, lay);
         }
 
         // ================= helpers =================
@@ -724,8 +817,10 @@ namespace TeklaMcp.Tekla
         /// <summary>
         /// Run an edit in the opened drawing: opened without showing it, committed and closed with save; any exception closes it without saving.
         /// If the user has this drawing open, the edit is made there and it stays open (not saved).
+        /// layout = true: returns the layout, read before the drawing is closed (a second open only for the layout left drawings open, report D-08).
+        /// A drawing Tekla keeps open after the close is a mismatch (or part of the error), not "closed".
         /// </summary>
-        private static void Edit(TSD.DrawingHandler dh, TSD.Drawing d, Action<TSD.Drawing> f)
+        private static JObject Edit(TSD.DrawingHandler dh, TSD.Drawing d, JArray mism, Action<TSD.Drawing> f, bool layout = false)
         {
             RefuseOtherOpen(dh, d);
             var act = Active(dh);
@@ -733,25 +828,46 @@ namespace TeklaMcp.Tekla
             {
                 f(act);
                 if (!act.CommitChanges()) throw new TeklaException("modify_failed", "Drawing.CommitChanges returned false; check the open drawing before you save it.");
-                return;
+                return layout ? Layout(dh, d) : null;
             }
+            var ad = OpenHidden(dh, d);
+            JObject l = null;
+            try
+            {
+                f(ad);
+                if (!ad.CommitChanges()) throw new TeklaException("modify_failed", "Drawing.CommitChanges returned false; the drawing was closed without saving.");
+                if (layout) { l = Layout(dh, d); if (l["frames"] != null) l["sizes_from"] = "the drawing opened without being shown for this change, read after the change"; }
+            }
+            catch (Exception ex) when (!(ex is OutOfMemoryException) && !TeklaText.IsConnectionLost(ex))
+            {
+                string still = CloseChecked(dh, false);
+                if (still == null) throw;
+                throw new TeklaException(ex is TeklaException te ? te.Code : "tekla_error", (ex is TeklaException ? ex.Message : ex.GetBaseException().Message) + " " + still, ex);
+            }
+            if (CloseChecked(dh, true) is string left) { mism.Add(left); if (l != null) l["left_open"] = true; }
+            return l;
+        }
+
+        /// <summary>Opens d without showing it. Refuses when Tekla then has another drawing active (report D-09: view sizes of another drawing were read once).</summary>
+        private static TSD.Drawing OpenHidden(TSD.DrawingHandler dh, TSD.Drawing d)
+        {
             bool opened;
             try { opened = dh.SetActiveDrawing(d, false); }
             catch (TSD.CannotPerformOperationDrawingNotUpToDateException) { throw Invalid("The drawing is not up to date; update it first (tekla_update_drawings)."); }
             if (!opened) throw new TeklaException("tekla_error", "Tekla could not open the drawing.");
-            bool ok = false;
-            try
-            {
-                var ad = dh.GetActiveDrawing();
-                f(ad);
-                if (!ad.CommitChanges()) throw new TeklaException("modify_failed", "Drawing.CommitChanges returned false; the drawing was closed without saving.");
-                ok = true;
-            }
-            finally
-            {
-                bool closed = dh.CloseActiveDrawing(ok);
-                if (ok && !closed) throw new TeklaException("modify_failed", "Tekla did not close and save the drawing (CloseActiveDrawing returned false). Check it in Tekla.");
-            }
+            var ad = dh.GetActiveDrawing();
+            if (ad != null && Id(ad) == Id(d)) return ad;
+            // not closed here: it may be a drawing the user opened
+            throw new TeklaException("tekla_error", "Tekla made " + (ad == null ? "no drawing" : "drawing " + Id(ad)) + " active instead of " + Id(d) + ". Nothing was changed; check tekla_list_drawings and close an open drawing with tekla_close_drawing.");
+        }
+
+        /// <summary>Closes the active drawing. Null when no drawing is open afterwards, else a message for the result (report D-08).</summary>
+        private static string CloseChecked(TSD.DrawingHandler dh, bool save)
+        {
+            bool ret = dh.CloseActiveDrawing(save);
+            if (!dh.IsAnyDrawingOpen()) return null;
+            return "Tekla still has drawing " + (Active(dh) is TSD.Drawing a ? Id(a) : "?") + " open after the tool closed it " + (save ? "with save" : "without saving") +
+                   " (CloseActiveDrawing returned " + (ret ? "true" : "false") + "); check it and close it with tekla_close_drawing.";
         }
 
         /// <summary>The drawing to read back from: the open one if the user has it open, else the saved one.</summary>
@@ -813,9 +929,19 @@ namespace TeklaMcp.Tekla
                 ["origin_mm"] = P2(v.Origin), ["width_mm"] = v.Width > 0 ? (JToken)Math.Round(v.Width, 1) : null, ["height_mm"] = v.Height > 0 ? (JToken)Math.Round(v.Height, 1) : null,
                 ["rebar_shown"] = RebarShown(v)
             };
+            // report D-03: where the view looks (model) and, for sections, the depths read back
+            try { r["look_direction_model"] = J3(Look(v)); } catch (Exception ex) when (!(ex is OutOfMemoryException)) { }
+            if (v.ViewType == TSD.View.ViewTypes.SectionView && Depths(v) is JObject dep) r.Merge(dep);
             // the view's model extent in view coordinates (readable closed too): where sections and dimensions can go
             try { var x = v.RestrictionBox; r["extent_mm"] = new JObject { ["x"] = new JArray(Math.Round(x.MinPoint.X, 1), Math.Round(x.MaxPoint.X, 1)), ["y"] = new JArray(Math.Round(x.MinPoint.Y, 1), Math.Round(x.MaxPoint.Y, 1)) }; } catch { }
             return r;
+        }
+
+        /// <summary>Section depths from the restriction box (spike S23: z = [−depth_up, depth_down]; depth_up lies in the look direction, behind the cut).</summary>
+        private static JObject Depths(TSD.View v)
+        {
+            try { var b = v.RestrictionBox; return new JObject { ["depth_up_mm"] = Math.Round(-b.MinPoint.Z, 1), ["depth_down_mm"] = Math.Round(b.MaxPoint.Z, 1) }; }
+            catch (Exception ex) when (!(ex is OutOfMemoryException)) { return null; }
         }
 
         /// <summary>Sheet frames from Layout into view rows (by view_key).</summary>
@@ -855,14 +981,14 @@ namespace TeklaMcp.Tekla
             if (act != null) { src = act; frames = Frames(act); r["sizes_from"] = "the drawing open in Tekla"; }
             else
             {
-                bool opened;
-                try { opened = dh.SetActiveDrawing(d, false); }
-                catch (TSD.CannotPerformOperationDrawingNotUpToDateException) { r["sizes_from"] = "unavailable: the drawing is not up to date (sizes are readable only in an opened drawing)"; return r; }
-                if (!opened) { r["sizes_from"] = "unavailable: Tekla could not open the drawing"; return r; }
-                try { src = dh.GetActiveDrawing(); frames = Frames(src); }
-                finally { dh.CloseActiveDrawing(false); }
-                r["sizes_from"] = "drawing opened without being shown and closed without saving";
+                src = OpenHidden(dh, d);
+                string still;
+                try { frames = Frames(src); }
+                finally { still = CloseChecked(dh, false); }
+                r["sizes_from"] = still == null ? "drawing opened without being shown and closed without saving" : "drawing opened without being shown. " + still;
+                if (still != null) r["left_open"] = true;
             }
+            r["drawing_read"] = Id(src);
             var sheet = src.Layout.SheetSize;
             r["sheet_mm"] = new JArray(Math.Round(sheet.Width, 1), Math.Round(sheet.Height, 1));
             r["frames"] = new JObject(frames.Select(f => new JProperty(f.Key, new JArray(Math.Round(f.X0, 1), Math.Round(f.Y0, 1), Math.Round(f.X1, 1), Math.Round(f.Y1, 1)))));
@@ -874,12 +1000,10 @@ namespace TeklaMcp.Tekla
         private static List<DrawingLayout.Frame> Frames(TSD.Drawing d) => Views(d).Select(v => (v, b: v.GetAxisAlignedBoundingBox())).Where(x => x.b != null)
             .Select(x => new DrawingLayout.Frame(ViewKey(x.v), x.b.LowerLeft.X, x.b.LowerLeft.Y, x.b.UpperRight.X, x.b.UpperRight.Y)).ToList();
 
-        /// <summary>Adds the layout of drawing id to a write result; warnings are named in the summary.</summary>
-        private static JObject WithLayout(JObject r, TSD.DrawingHandler dh, string id)
+        /// <summary>Adds the layout Edit read (layout: true) to a write result; warnings are named in the summary.</summary>
+        private static JObject WithLayout(JObject r, JObject l)
         {
-            JObject l;
-            try { l = Layout(dh, Find(dh, id)); }
-            catch (Exception ex) when (!(ex is OutOfMemoryException)) { l = new JObject { ["sizes_from"] = "unavailable: " + ex.GetBaseException().Message }; }
+            l = l ?? new JObject { ["sizes_from"] = "unavailable" };
             r["layout"] = l;
             ApplyFrames(r["objects"] as JArray, l);
             int n = (l["warnings"] as JArray)?.Count ?? 0;
@@ -980,6 +1104,8 @@ namespace TeklaMcp.Tekla
                     if (EmptyMark(mk)) r["empty"] = true;
                     if (mk.Placing is TSD.LeaderLinePlacing ll) r["leader_point_mm"] = P2(ll.StartPoint);
                     r["related_model_ids"] = new JArray(Each(mk.GetRelatedObjects()).OfType<TSD.ModelObject>().Select(x => x.ModelIdentifier.ID).Where(x => x != 0));
+                    // report D-02, spike S23: a reinforcement mark relates to the drawing rebar object; its bars lead to the rebar set (as model_guid of rebar rows)
+                    if (m != null) r["rebar_model_guids"] = new JArray(Each(mk.GetRelatedObjects()).OfType<TSD.ReinforcementBase>().Select(x => RebarModel(m, x).owner?.Identifier.GUID.ToString()).Where(x => x != null).Distinct());
                     break;
                 case TSD.MarkBase mb: r["point_mm"] = P2(mb.InsertionPoint); break;
                 case TSD.Text t: r["point_mm"] = P2(t.InsertionPoint); r["text"] = t.TextString; break;
@@ -990,6 +1116,26 @@ namespace TeklaMcp.Tekla
                 case TSD.SectionMark sm: r["start_mm"] = P2(sm.LeftPoint); r["end_mm"] = P2(sm.RightPoint); break;
             }
             return r;
+        }
+
+        /// <summary>Report D-15: the "@ n" spacing in a mark text against the bars of the rebar objects the mark relates to (centre point per bar); null when they agree within 1 mm or cannot be compared.</summary>
+        private static JObject MarkSpacing(TSM.Model m, TSD.Mark mk, string text)
+        {
+            var hit = System.Text.RegularExpressions.Regex.Match(text ?? "", @"@\s*(\d+(?:\.\d+)?)");
+            if (!hit.Success) return null;
+            double said = double.Parse(hit.Groups[1].Value, Inv);
+            var centres = new List<double[]>();
+            foreach (var rb in Each(mk.GetRelatedObjects()).OfType<TSD.ReinforcementBase>())
+                foreach (var id in RebarModel(m, rb).ids)
+                    if (m.SelectModelObject(id) is TSM.Reinforcement bar)
+                        foreach (TSM.RebarGeometry g in bar.GetRebarGeometries(false))
+                        {
+                            var pts = g.Shape.Points.Cast<T3D.Point>().ToList();
+                            if (pts.Count > 0) centres.Add(new[] { pts.Average(x => x.X), pts.Average(x => x.Y), pts.Average(x => x.Z) });
+                        }
+            var s = RebarMath.Spacings(centres);
+            if (s.Count == 0 || s.All(x => Math.Abs(x - said) <= 1)) return null;
+            return new JObject { ["mark_spacing_mm"] = said, ["actual_spacing_mm"] = new JObject { ["min"] = Math.Round(s.Min(), 1), ["max"] = Math.Round(s.Max(), 1) }, ["bars"] = centres.Count };
         }
 
         private static string MarkText(TSD.Mark mk)
@@ -1039,6 +1185,11 @@ namespace TeklaMcp.Tekla
             return new T3D.Point((double)a[0], (double)a[1], 0);
         }
         private static JArray P2(T3D.Point p) => new JArray(Math.Round(p.X, 1), Math.Round(p.Y, 1));
+        private static double[] D3(T3D.Vector v) => new[] { v.X, v.Y, v.Z };
+        private static JArray J3(double[] v) => new JArray(Math.Round(v[0], 3), Math.Round(v[1], 3), Math.Round(v[2], 3));
+        private static double[] Dir3(JObject p, string field) { var q = Pt3(p, field); return RebarMath.Unit(new[] { q.X, q.Y, q.Z }) ?? throw Invalid(field + " must not be [0, 0, 0]."); }
+        /// <summary>Look direction of a view in model coordinates: −Z of its view coordinate system (spike S23).</summary>
+        private static double[] Look(TSD.View v) { var cs = v.ViewCoordinateSystem; var z = RebarMath.Unit(RebarMath.Cross(D3(cs.AxisX), D3(cs.AxisY))); return new[] { -z[0], -z[1], -z[2] }; }
         private static double Positive(double? v, string f) => v > 0 ? v.Value : throw Invalid(f + " must be a positive number.");
         private static double NonNegative(double? v, string f) => v >= 0 ? v.Value : throw Invalid(f + " is required (mm, 0 or more).");
         private static bool SameGuid(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);

@@ -48,8 +48,10 @@ namespace TeklaMcp
                 var writeTools = Tools.Modify.WriteTools.Create(tekla, settings).ToList();
                 foreach (var t in writeTools) registry.Add(t);
                 var drawingTools = Tools.Drawing.DrawingTools.Create(tekla).ToList();
-                registry.Add(new Tools.Modify.BatchTool(Tools.Modify.WriteTools.BatchSteps(writeTools).Concat(Tools.Drawing.DrawingTools.BatchSteps(drawingTools))));
-                foreach (var t in Tools.Validation.ValidationTools.Create(tekla, settings)) registry.Add(t);
+                var validationTools = Tools.Validation.ValidationTools.Create(tekla, settings).ToList();
+                registry.Add(new Tools.Modify.BatchTool(Tools.Modify.WriteTools.BatchSteps(writeTools).Concat(Tools.Drawing.DrawingTools.BatchSteps(drawingTools)),
+                    validationTools.OfType<IReadTool>().FirstOrDefault(t => t.Name == "tekla_clash_check")));
+                foreach (var t in validationTools) registry.Add(t);
                 foreach (var t in drawingTools) registry.Add(t);
                 foreach (var t in Tools.Export.ExportTools.Create(tekla, settings)) registry.Add(t);
 

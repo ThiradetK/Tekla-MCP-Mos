@@ -56,7 +56,10 @@ namespace TeklaMcp.Tekla
                 ["note"] = "Bar count and cover are measured from the generated bars after apply."
             };
             if (endCover != null) planned["end_cover"] = endCover;
+            // report M-01: the schema offered uda, but sets ignored it without a word
+            if (p["uda"] is JArray uda) { foreach (var u in uda.OfType<JObject>()) W.UdaValue(u); planned["uda"] = uda.DeepClone(); }
             planned["spacing_prediction"] = prediction;
+            foreach (var w in SameSets(father, faces, (string)cat["size"])) warnings.Add(w);
             string what = "rebar set " + cat["grade"] + " " + cat["size"] + " with " + faces.Count + " leg face(s)";
             if (!apply)
             {
@@ -71,14 +74,29 @@ namespace TeklaMcp.Tekla
             foreach (var f in faces) s.LegFaces.Add(LegFace(f));
             foreach (JObject g in guides) s.Guidelines.Add(Guideline(g));
             if (!s.Insert()) throw new TeklaException("insert_failed", "Tekla refused to insert the rebar set.");
+            bool udaModified = true;
+            if (planned["uda"] is JArray udas) { foreach (var u in udas.OfType<JObject>()) W.SetUda(s, u); udaModified = s.Modify(); }
             m.CommitChanges();
             var mism = new JArray();
+            if (!udaModified) mism.Add("RebarSet.Modify after setting uda returned false");
+            // Report M-02 (Rebar-from-MCP 2026-12-05): with a pedestal on the footing's top face Tekla put one top set on the outer side of its leg face
+            // (bars at z 361 above the top at 300, hooks up). When no bar point is inside the father part, flip every leg face once and keep it if that helps.
+            if (NoBarInside(s, father))
+            {
+                s.Select(); foreach (var lf in s.LegFaces) lf.Reversed = !lf.Reversed;
+                bool flipped = s.Modify(); m.CommitChanges(); s.Select();
+                if (flipped && !NoBarInside(s, father)) warnings.Add("Tekla placed the bars on the outer side of the leg face(s), outside the part (seen with a part standing on the face); the leg face side was flipped (reversed) once and the bars are now inside.");
+                else { foreach (var lf in s.LegFaces) lf.Reversed = !lf.Reversed; s.Modify(); m.CommitChanges(); mism.Add("the bars lie outside the father part on the outer side of the leg face(s); flipping the leg face side did not help."); }
+            }
             var covers = FixCover(m, s, s, o => ((TSM.RebarSet)o).LegFaces, faces, mism);
             s.Select();
             var row = SetJson(s, false, 0);
             row["cover_check"] = covers;
             row["notes"] = Notes(planned, row);
             Match(SetView(planned), row, "", mism);
+            if (planned["uda"] is JArray ud)
+                foreach (var u in ud.OfType<JObject>())
+                    if (!W.SameText(W.UserValue(s, (string)u["name"]), (string)u["value"])) mism.Add("uda " + u["name"] + " read back '" + W.UserValue(s, (string)u["name"]) + "'");
             int bars = (int)row["bars"]["number_of_bars"];
             if (bars == 0) mism.Add("the set has no bars after apply");
             if (guides.Count == 1 && prediction[0]["bars"] != null && (int)prediction[0]["bars"] != bars)
@@ -89,6 +107,22 @@ namespace TeklaMcp.Tekla
             row["geometry_check"] = VerifyBars(m, s, required, endCover == null && p["_required_cover_mm"] == null, mism);
             if (warnings.Count > 0) row["warnings"] = warnings;
             return W.Applied("Created " + what + ", " + row["bars"]["number_of_bars"] + " bar(s).", new TSM.ModelObject[] { s }, new JArray(row), mism);
+        }
+
+        /// <summary>Report M-10 (64 left-over objects after trial and error): existing rebar sets of the part that already have every planned leg face (same polygon, any point order).</summary>
+        private static List<string> SameSets(TSM.Part father, List<Face> faces, string size)
+        {
+            var list = new List<string>();
+            var sets = TeklaQuery.Each(father.GetReinforcements()).OfType<TSM.SingleRebar>().Select(b => b.GetRebarSet()).Where(s => s != null).GroupBy(s => s.Identifier.GUID).Select(g => g.First());
+            foreach (var s in sets)
+            {
+                s.Select();
+                var theirs = s.LegFaces.Select(f => Pts(f.Contour)).ToList();
+                if (faces.All(f => theirs.Any(t => RebarMath.SamePolygon(Arr(f.Pts), t, 1))))
+                    list.Add("rebar set " + W.Guid(s) + " (size " + s.RebarProperties.Size + ", " + theirs.Count + " leg face(s)) in this part already has all these leg faces" +
+                             (s.RebarProperties.Size == size ? " and the same size: the new set would repeat it (delete or modify that set instead?)." : "."));
+            }
+            return list;
         }
 
         // ================= modifiers =================
@@ -328,6 +362,11 @@ namespace TeklaMcp.Tekla
             {
                 double? minCover = (double?)a["min_cover_mm"];
                 if (minCover == null || minCover < 0) throw W.Invalid("min_cover_mm is required (mm, 0 or more).");
+                // report M-04: different covers on purpose (e.g. bottom 75, sides 50) are checked per face direction
+                var byDir = new Dictionary<string, double>();
+                foreach (var dir in new[] { "top", "bottom", "side" })
+                    if (a["min_cover_" + dir + "_mm"] is JToken t && t.Type != JTokenType.Null)
+                        byDir[dir] = (double)t >= 0 ? (double)t : throw W.Invalid("min_cover_" + dir + "_mm must be 0 or more (mm).");
                 bool issuesOnly = (bool?)a["issues_only"] ?? true;
                 bool extensionsAreIssues = (bool?)a["extensions_are_issues"] ?? false;
                 int offset = (int?)a["offset"] ?? 0, limit = (int?)a["limit"] ?? 100;
@@ -370,7 +409,14 @@ namespace TeklaMcp.Tekla
                     bool outsideBar = extensionsAreIssues ? meas.Outside > 0 : orphan > 0;
                     if (orphan > 0) row["points_outside_all_parts"] = orphan;
                     row["min_cover_mm"] = cover == null ? null : (JToken)Math.Round(cover.Value, 1);
-                    if (cover != null && cover < minCover - 0.05) { issues.Add("cover_below_min"); belowCover++; }
+                    if (byDir.Count == 0) { if (cover != null && cover < minCover - 0.05) { issues.Add("cover_below_min"); belowCover++; } }
+                    else
+                    {
+                        var covers = DirCovers(bar, pf); var below = new JArray();
+                        row["cover_by_direction_mm"] = new JObject(covers.Select(x => new JProperty(x.Key, x.Value == null ? null : (JToken)Math.Round(x.Value.Value, 1))));
+                        foreach (var x in covers) if (x.Value != null && x.Value < (byDir.TryGetValue(x.Key, out double req) ? req : minCover.Value) - 0.05) below.Add(x.Key);
+                        if (below.Count > 0) { issues.Add("cover_below_min"); row["below_min_at"] = below; belowCover++; }
+                    }
                     if (cross) { issues.Add("crosses_part_surface"); crossing++; }
                     if (outsideBar) { issues.Add("outside_part"); outside++; }
                     row["issues"] = issues;
@@ -379,6 +425,7 @@ namespace TeklaMcp.Tekla
                 return new JObject
                 {
                     ["checked_rebar_objects"] = bars.Count, ["min_cover_mm"] = minCover,
+                    ["min_cover_by_direction_mm"] = byDir.Count == 0 ? null : new JObject(byDir.Select(x => new JProperty(x.Key, x.Value))),
                     ["issue_counts"] = new JObject { ["cover_below_min"] = belowCover, ["crosses_part_surface"] = crossing, ["outside_part"] = outside, ["invalid_geometry"] = invalid, ["no_father_part"] = noPart },
                     ["extending_into_other_parts"] = extending, ["extensions_are_issues"] = extensionsAreIssues,
                     ["total"] = rows.Count, ["offset"] = offset, ["items"] = new JArray(rows.Skip(offset).Take(limit)),
@@ -432,6 +479,15 @@ namespace TeklaMcp.Tekla
         }
 
         /// <summary>Ray parity test: odd number of surface crossings from p to a far point = inside.</summary>
+        /// <summary>True when the set has bars and none of their sampled points (with hooks, every 200 mm) is inside the father part.</summary>
+        private static bool NoBarInside(TSM.RebarSet s, TSM.Part father)
+        {
+            var lines = BarLines(Children(s), true);
+            if (lines.Count == 0) return false;
+            var solid = father.GetSolid();
+            return !lines.Any(l => RebarMath.Sample(l.pts, 200).Any(q => Inside(solid, new T3D.Point(q[0], q[1], q[2]))));
+        }
+
         private static bool Inside(TSM.Solid s, T3D.Point p)
         {
             var far = new T3D.Point(p.X + 1e7, p.Y + 1234.5, p.Z + 567.8);
@@ -596,6 +652,22 @@ namespace TeklaMcp.Tekla
 
         private sealed class BarMeasure { public double? Cover; public double[] At; public double[] Normal; public bool Cross; public int Outside; public HashSet<string> Into = new HashSet<string>(); public int Orphan; }
 
+        /// <summary>Report M-04: smallest cover of one rebar object to the top, bottom and side faces of its part (FaceDirection of the outward normals).</summary>
+        private static Dictionary<string, double?> DirCovers(TSM.Reinforcement bar, PartSolid pf)
+        {
+            var r = new Dictionary<string, double?> { ["top"] = null, ["bottom"] = null, ["side"] = null };
+            foreach (TSM.RebarGeometry g in bar.GetRebarGeometries(true))
+            {
+                var line = g.Shape.Points.Cast<T3D.Point>().Select(q => new[] { q.X, q.Y, q.Z }).ToList();
+                foreach (var dir in r.Keys.ToList())
+                {
+                    var c = RebarMath.CoverDetail(line, g.Diameter, pf.Faces, 50, pf.Normals, pf.Holes, i => RebarMath.FaceDirection(pf.Normals[i]) == dir).cover;
+                    if (c != null && (r[dir] == null || c < r[dir])) r[dir] = c;
+                }
+            }
+            return r;
+        }
+
         /// <summary>Signed cover (inside the part only), surface crossings and points outside the part / every part of one rebar object.</summary>
         private static BarMeasure Measure(TSM.Model m, TSM.Reinforcement bar, TSM.Part part, PartSolid pf, Dictionary<Guid, TSM.Solid> others, bool crossing)
         {
@@ -716,7 +788,7 @@ namespace TeklaMcp.Tekla
         private static JObject SetView(JObject planned)
         {
             var v = (JObject)planned.DeepClone();
-            foreach (var k in new[] { "type", "note", "layer_order_number", "end_cover", "spacing_prediction", "bend_radius_usage" }) v.Remove(k);
+            foreach (var k in new[] { "type", "note", "layer_order_number", "end_cover", "spacing_prediction", "bend_radius_usage", "uda" }) v.Remove(k);
             v["leg_faces"] = StripCover((JArray)planned["leg_faces"]);
             foreach (JObject f in v["leg_faces"]) f.Remove("reversed");   // Tekla re-orients faces; reported as a note
             foreach (JObject g in v["guidelines"]) g.Remove("zones");
@@ -832,6 +904,9 @@ namespace TeklaMcp.Tekla
         // ================= bars =================
 
         private static List<TSM.Reinforcement> Children(TSM.RebarSet s) => TeklaQuery.Each(s.GetReinforcements()).OfType<TSM.Reinforcement>().ToList();
+
+        /// <summary>Report M-07: centre of the bars of a set, with hooks (Tekla gives no COG for rebar sets or their bars).</summary>
+        internal static double[] SetCentroid(TSM.RebarSet s) => RebarMath.Centroid(BarLines(Children(s), true).Select(x => x.pts));
 
         private static List<(IList<double[]> pts, double diameter)> BarLines(IEnumerable<TSM.Reinforcement> bars, bool withHooks = false)
         {

@@ -73,16 +73,21 @@ namespace TeklaMcp.Tekla
             return row;
         }
 
-        /// <summary>args: drawing_id. Opens the drawing editor in Tekla (UI only; nothing is saved).</summary>
+        /// <summary>args: drawing_id, show (default true). Opens the drawing in Tekla (nothing is saved). show=false opens it without showing it:
+        /// a drawing session for the drawing write tools, which work in the open drawing and leave it open (report P-02).</summary>
         public JObject Open(JObject a)
         {
             var dh = Handler();
             var d = Find(dh, (string)a["drawing_id"]);
-            bool ok;
-            try { ok = dh.SetActiveDrawing(d, true); }
+            bool show = (bool?)a["show"] ?? true, ok;
+            if (!show && Active(dh) is TSD.Drawing act && Id(act) != Id(d)) throw Invalid("Another drawing is open in Tekla (" + Id(act) + "). Close it first (tekla_close_drawing).");
+            try { ok = dh.SetActiveDrawing(d, show); }
             catch (TSD.CannotPerformOperationDrawingNotUpToDateException) { throw Invalid("The drawing is not up to date; update it first (tekla_update_drawings)."); }
             if (!ok) throw new TeklaException("tekla_error", "Tekla could not open the drawing.");
-            return Row(d, Active(dh));
+            var row = Row(d, Active(dh));
+            row["shown"] = show;
+            if (!show) row["session"] = "Open without being shown. The drawing write tools now work in it and leave it open; end with tekla_close_drawing save=true (save=false drops the changes).";
+            return row;
         }
 
         // ================= write =================

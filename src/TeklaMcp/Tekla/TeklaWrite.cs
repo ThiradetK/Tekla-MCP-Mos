@@ -262,7 +262,7 @@ namespace TeklaMcp.Tekla
             var asm = targetObj as TSM.Assembly ?? (targetObj as TSM.Part)?.GetAssembly();
             if (asm == null) throw Invalid("target_guid must be a part or an assembly.");
             var (parts, missing) = TeklaQuery.Fetch(m, p["part_guids"]);
-            if (missing.Count > 0) throw Invalid("Objects not found: " + string.Join(", ", missing));
+            if (missing.Count > 0) throw Invalid(NotFound(missing));
             var bad = parts.Where(o => !(o is TSM.Part)).Select(o => Guid(o) + " (" + o.GetType().Name + ")").ToList();
             if (bad.Count > 0) throw Invalid("Only parts can be added: " + string.Join(", ", bad));
             var main = asm.GetMainPart() as TSM.ModelObject;
@@ -439,7 +439,7 @@ namespace TeklaMcp.Tekla
             if (!apply) return preview;
 
             var before = objs.ToDictionary(Guid, BoxMin);
-            var created = new List<TSM.ModelObject>(); var mism = new JArray();
+            var created = new List<TSM.ModelObject>(); var mism = new JArray(); var pairs = new JArray();
             foreach (var o in objs)
             {
                 if (copy)
@@ -447,7 +447,8 @@ namespace TeklaMcp.Tekla
                     for (int i = 1; i <= count; i++)
                     {
                         var c = TSM.Operations.Operation.CopyObject(o, new T3D.Vector(v.X * i, v.Y * i, v.Z * i));
-                        if (c == null) mism.Add("copy " + i + " of " + Guid(o) + " failed"); else created.Add(c);
+                        if (c == null) mism.Add("copy " + i + " of " + Guid(o) + " failed");
+                        else { created.Add(c); pairs.Add(new JObject { ["source_guid"] = Guid(o), ["copy"] = i, ["guid"] = Guid(c) }); }
                     }
                 }
                 else if (!TSM.Operations.Operation.MoveObject(o, new T3D.Vector(v.X, v.Y, v.Z))) mism.Add("move failed for " + Guid(o));
@@ -466,7 +467,29 @@ namespace TeklaMcp.Tekla
                 }
             }
             if (copy && created.Count != objs.Count * count) mism.Add("expected " + objs.Count * count + " copies, got " + created.Count);
-            return Applied((copy ? "Copied " : "Moved ") + objs.Count + " object(s)" + (copy ? ", created " + created.Count : "") + ".", copy ? created : objs, rows, mism);
+            var r = Applied((copy ? "Copied " : "Moved ") + objs.Count + " object(s)" + (copy ? ", created " + created.Count : "") + ".", copy ? created : objs, rows, mism);
+            if (copy)
+            {
+                // report M-12: which copy belongs to which source, and what a copied part brought along (rebar sets, bars, components), source vs copy
+                foreach (JObject pr in pairs)
+                    if (objs.First(o => Guid(o) == (string)pr["source_guid"]) is TSM.Part src && created.First(c => Guid(c) == (string)pr["guid"]) is TSM.Part cp)
+                    { pr["source_attached"] = Attached(src); pr["copy_attached"] = Attached(cp); }
+                r["copies"] = pairs;
+            }
+            return r;
+        }
+
+        /// <summary>Report M-12: rebar sets, other rebar objects and components that belong to a part.</summary>
+        private static JObject Attached(TSM.Part p)
+        {
+            var bars = TeklaQuery.Each(p.GetReinforcements()).OfType<TSM.Reinforcement>().ToList();
+            var sets = bars.OfType<TSM.SingleRebar>().Select(b => b.GetRebarSet()).Where(s => s != null).Select(s => Guid(s)).Distinct().ToList();
+            return new JObject
+            {
+                ["rebar_set_guids"] = new JArray(sets),
+                ["other_rebar"] = bars.Count(b => !(b is TSM.SingleRebar sb && sb.GetRebarSet() != null)),
+                ["components"] = TeklaQuery.Each(p.GetComponents()).Count()
+            };
         }
 
         private JObject Delete(TSM.Model m, JObject p, bool apply)
@@ -664,7 +687,7 @@ namespace TeklaMcp.Tekla
             var guids = p["guids"] as JArray;
             if (guids == null || guids.Count == 0 || guids.Count > MaxObjects) throw Invalid("guids must contain 1-" + MaxObjects + " items.");
             var (found, missing) = TeklaQuery.Fetch(m, guids);
-            if (missing.Count > 0) throw Invalid("Objects not found: " + string.Join(", ", missing.Take(20)));
+            if (missing.Count > 0) throw Invalid(NotFound(missing));
             return found;
         }
 
@@ -708,6 +731,9 @@ namespace TeklaMcp.Tekla
         internal static double Dist(T3D.Point a, T3D.Point b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y) + (a.Z - b.Z) * (a.Z - b.Z));
         internal static string Guid(TSM.ModelObject o) => o.Identifier.GUID.ToString();
         internal static TeklaException Invalid(string msg) => new TeklaException("invalid_arguments", msg);
+        // report M-08: a GUID Tekla does not find may be deleted already or wrong; the API cannot tell which
+        internal static string NotFound(IList<string> missing) =>
+            missing.Count + " object(s) not in the model (deleted already, or a wrong GUID; the Open API cannot tell which): " + string.Join(", ", missing.Take(20)) + (missing.Count > 20 ? ", ..." : "") + ". Nothing was changed.";
         private static JObject Change(string from, string to) => new JObject { ["from"] = from ?? "", ["to"] = to ?? "" };
         private static JObject Change(JObject from, JObject to) => new JObject { ["from"] = from, ["to"] = to };
         internal static bool SameText(string a, string b) => string.Equals((a ?? "").Trim(), (b ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
@@ -719,7 +745,7 @@ namespace TeklaMcp.Tekla
             else throw Invalid("size cannot be set on " + re.GetType().Name);
         }
 
-        private static string UserValue(TSM.ModelObject o, string name)
+        internal static string UserValue(TSM.ModelObject o, string name)
         {
             string s = null; if (o.GetUserProperty(name, ref s) && !string.IsNullOrEmpty(s)) return s;
             double d = 0; if (o.GetUserProperty(name, ref d) && d != 0) return d.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
@@ -727,35 +753,50 @@ namespace TeklaMcp.Tekla
             return "";
         }
 
-        private static void SetUda(TSM.ModelObject o, JObject u)
+        internal static void SetUda(TSM.ModelObject o, JObject u)
         {
-            string name = (string)u["name"], value = (string)u["value"], type = (string)u["type"] ?? "string";
-            bool ok;
-            switch (type)
-            {
-                case "double": ok = o.SetUserProperty(name, double.Parse(value, System.Globalization.CultureInfo.InvariantCulture)); break;
-                case "integer": ok = o.SetUserProperty(name, int.Parse(value)); break;
-                default: ok = o.SetUserProperty(name, value); break;
-            }
+            string name = (string)u["name"];
+            var v = UdaValue(u);
+            bool ok = v is double dv ? o.SetUserProperty(name, dv) : v is int iv ? o.SetUserProperty(name, iv) : o.SetUserProperty(name, (string)v);
             if (!ok) throw new TeklaException("modify_failed", "SetUserProperty failed for '" + name + "' on " + Guid(o));
         }
 
-        internal static T3D.Point BoxMin(TSM.ModelObject o)
+        /// <summary>The typed uda value; refuses a bad number, so a create preview can check it before anything is inserted.</summary>
+        internal static object UdaValue(JObject u)
+        {
+            string name = (string)u["name"], value = (string)u["value"], type = (string)u["type"] ?? "string";
+            if (string.IsNullOrEmpty(name)) throw Invalid("uda: name is required.");
+            if (type == "double") return double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? (object)d : throw Invalid("uda " + name + ": '" + value + "' is not a number.");
+            if (type == "integer") return int.TryParse(value, out var i) ? (object)i : throw Invalid("uda " + name + ": '" + value + "' is not an integer.");
+            return value ?? "";
+        }
+
+        internal static T3D.Point BoxMin(TSM.ModelObject o) => Box(o)?.min;
+
+        /// <summary>Solid bounding box of parts, bars, rebar sets (all their bars) and bolt groups; null for other objects or when Tekla gives no solid.</summary>
+        internal static (T3D.Point min, T3D.Point max)? Box(TSM.ModelObject o)
         {
             try
             {
                 switch (o)
                 {
-                    case TSM.Part p: return p.GetSolid()?.MinimumPoint;
-                    case TSM.Reinforcement r: return r.GetSolid()?.MinimumPoint;
+                    case TSM.Part p: return Box(p.GetSolid());
+                    case TSM.Reinforcement r: return Box(r.GetSolid());
                     case TSM.RebarSet rs:
-                        var mins = TeklaQuery.Each(rs.GetReinforcements()).OfType<TSM.Reinforcement>().Select(b => b.GetSolid()?.MinimumPoint).Where(x => x != null).ToList();
-                        return mins.Count == 0 ? null : new T3D.Point(mins.Min(x => x.X), mins.Min(x => x.Y), mins.Min(x => x.Z));
-                    case TSM.BoltGroup b: return b.GetSolid()?.MinimumPoint;
+                        var boxes = TeklaQuery.Each(rs.GetReinforcements()).OfType<TSM.Reinforcement>().Select(b => Box(b.GetSolid())).Where(x => x != null).Select(x => x.Value).ToList();
+                        if (boxes.Count == 0) return null;
+                        return (new T3D.Point(boxes.Min(x => x.min.X), boxes.Min(x => x.min.Y), boxes.Min(x => x.min.Z)), new T3D.Point(boxes.Max(x => x.max.X), boxes.Max(x => x.max.Y), boxes.Max(x => x.max.Z)));
+                    case TSM.BoltGroup b: return Box(b.GetSolid());
                     default: return null;
                 }
             }
             catch { return null; }
+        }
+
+        private static (T3D.Point min, T3D.Point max)? Box(TSM.Solid s)
+        {
+            var mn = s?.MinimumPoint;   // slow to compute: read once (Phase 15)
+            return mn == null ? ((T3D.Point, T3D.Point)?)null : (mn, s.MaximumPoint);
         }
 
         private static void Warn(JObject preview, int count)
