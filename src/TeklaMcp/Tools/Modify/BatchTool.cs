@@ -127,7 +127,13 @@ namespace TeklaMcp.Tools.Modify
                         plannedObjects += objs.Count;
                         foreach (var o in objs) { var c = (JObject)o.DeepClone(); c["step"] = i + 1; c["tool"] = toolName; objects.Add(c); }
                     }
-                    else { plannedObjects++; objects.Add(new JObject { ["step"] = i + 1, ["tool"] = toolName, ["summary"] = p.Summary }); }
+                    else
+                    {
+                        plannedObjects++;
+                        var one = new JObject { ["step"] = i + 1, ["tool"] = toolName, ["summary"] = p.Summary };
+                        foreach (var k in new[] { "type", "name" }) if (p.Data[k] is JValue v && v.Type == JTokenType.String) one[k] = v.DeepClone();   // single-object previews keep these at the top
+                        objects.Add(one);
+                    }
                     if (p.Data["warnings"] is JArray w) foreach (var x in w) warnings.Add("step " + (i + 1) + ": " + x);
                 }
                 rows.Add(row);

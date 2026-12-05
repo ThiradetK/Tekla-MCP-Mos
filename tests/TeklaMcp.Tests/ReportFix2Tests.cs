@@ -56,6 +56,9 @@ namespace TeklaMcp.Tests
             Assert.Equal(new[] { 171.0, 171, 171 }, RebarMath.Spacings(centres).Select(x => System.Math.Round(x, 6)).ToArray());
             Assert.Empty(RebarMath.Spacings(new List<double[]> { new[] { 1.0, 2, 3 } }));
             Assert.Empty(RebarMath.Spacings(new List<double[]> { new[] { 1.0, 2, 3 }, new[] { 1.0, 2, 3 } }));
+            // the same bar positions twice (0.4.3 MCP test: 17 centres for 9 bars, min 0): one spacing per gap, no zeros
+            var twice = centres.Concat(new List<double[]> { new[] { 50.0, 171.4, 0 }, new[] { 0.0, 342, 300 } }).ToList();
+            Assert.Equal(new[] { 171.0, 171, 171 }, RebarMath.Spacings(twice).Select(x => System.Math.Round(x)).ToArray());
         }
 
         [Fact]

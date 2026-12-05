@@ -1135,7 +1135,7 @@ namespace TeklaMcp.Tekla
                         }
             var s = RebarMath.Spacings(centres);
             if (s.Count == 0 || s.All(x => Math.Abs(x - said) <= 1)) return null;
-            return new JObject { ["mark_spacing_mm"] = said, ["actual_spacing_mm"] = new JObject { ["min"] = Math.Round(s.Min(), 1), ["max"] = Math.Round(s.Max(), 1) }, ["bars"] = centres.Count };
+            return new JObject { ["mark_spacing_mm"] = said, ["actual_spacing_mm"] = new JObject { ["min"] = Math.Round(s.Min(), 1), ["max"] = Math.Round(s.Max(), 1) }, ["bars"] = s.Count + 1 };
         }
 
         private static string MarkText(TSD.Mark mk)

@@ -23,7 +23,8 @@ namespace TeklaMcp.Tests
             {
                 ["guid"] = SchemaBuilder.String("guid"), ["fail"] = SchemaBuilder.Boolean("fail"), ["mismatch"] = SchemaBuilder.Boolean("mismatch")
             });
-            public ToolResult Preview(JObject a) => (bool?)a["fail"] == true ? ToolResult.Fail("invalid_arguments", "bad") : ToolResult.Ok("preview " + Name, new JObject());
+            public JObject PreviewData = new JObject();
+            public ToolResult Preview(JObject a) => (bool?)a["fail"] == true ? ToolResult.Fail("invalid_arguments", "bad") : ToolResult.Ok("preview " + Name, (JObject)PreviewData.DeepClone());
             public ToolResult Apply(JObject a)
             {
                 if ((bool?)a["fail"] == true) return ToolResult.Fail("tekla_error", "boom");
@@ -60,6 +61,18 @@ namespace TeklaMcp.Tests
             args["detail"] = true;
             var full = b.Preview(args);
             Assert.Null(full.Data["objects"][0]["count"]);   // detail:true: every planned object
+        }
+
+        [Fact]
+        public void ShortPreview_TakesTypeAndNameOfSingleObjectPreviews()   // 0.4.3 MCP test: create_column rows showed type "" and name ""
+        {
+            var (b, create, _) = Make();
+            create.PreviewData = new JObject { ["type"] = "Beam", ["name"] = "B1", ["profile"] = "300*300" };
+            var o = (JArray)b.Preview(Steps(("tekla_create_beam", new JObject()), ("tekla_create_beam", new JObject()))).Data["objects"];
+            Assert.Single(o);
+            Assert.Equal("Beam", (string)o[0]["type"]);
+            Assert.Equal("B1", (string)o[0]["name"]);
+            Assert.Equal(2, (int)o[0]["count"]);
         }
 
         [Fact]

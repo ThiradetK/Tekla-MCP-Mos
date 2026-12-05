@@ -90,6 +90,8 @@ try {
     $c = (Tool 'tekla_check_drawing_marks' @{ drawing_id = $cu }).structuredContent
     foreach ($v in $c.views) { "  marks $($v.view_key): marked_sets $(@($v.marked_sets).Count), unmarked_sets $(@($v.unmarked_sets).Count), spacing_differs $(@($v.spacing_differs).Count) $(J $v.spacing_differs)" }
     Check ($null -ne ($c.views | Where-Object { $null -ne $_.marked_sets -or $null -ne $_.unmarked_sets })) "check_drawing_marks lists marked/unmarked sets"
+    $sd = @($c.views | ForEach-Object { @($_.spacing_differs) } | Where-Object { $_ })
+    Check (@($sd | Where-Object { $_.actual_spacing_mm.min -le 1 -or $_.bars -gt 9 }).Count -eq 0) "spacing_differs: no zero spacing, at most 9 bars per F1 set ($(@($sd).Count) rows; 0.4.3 MCP test had min 0 and 17 bars)"
 
     # ---------- P-02: open without showing, close with save ----------
     $o = Tool 'tekla_open_drawing' @{ drawing_id = $cu; show = $false }
@@ -153,7 +155,9 @@ try {
     $sc = (Tool 'tekla_check_rebar' @{ guids = @($beam); min_cover_mm = 40 }).structuredContent
     "  stirrup check_rebar: min by direction $(J $sc.min_cover_by_direction_mm), issues $(@($sc.items | Where-Object { $_.issues }).Count)"
 
-    # ---------- M-11: batch with clash_check_after ----------
+    # ---------- M-11: batch with clash_check_after (short preview names type / name of single-object creates) ----------
+    $bp = @((Preview 'tekla_batch_execute' @{ steps = @(@{ tool = 'tekla_create_column'; args = @{ base_mm = @(101500, 0, -500); height_mm = 800; size_x_mm = 1000; size_y_mm = 1500; material = 'C40'; name = 'MCP_RF2_X' } }) }).structuredContent.objects)
+    Check ($bp.Count -eq 1 -and $bp[0].type -and $bp[0].name -eq 'MCP_RF2_X') "batch short preview shows type and name of a create step ($(J $bp))"
     $bt = Do-Apply 'tekla_batch_execute' @{ clash_check_after = $true; steps = @(@{ tool = 'tekla_create_beam'; args = @{ start_mm = @(101000, 0, 0); end_mm = @(102000, 0, 0); profile = '300*300'; material = 'C30'; name = 'MCP_RF2_CLASH' } }) } 'batch with clash check'
     if ($bt) { $made.Add(@($bt.steps)[0].affected[0]); "  batch clash_check: $(J $bt.clash_check)"; Check ($bt.clash_check.clash_count -ge 1 -and $bt.clash_check.neighbour_parts_added -ge 1) "batch clash check finds the C30 beam crossing the C40 footing ($($bt.clash_check.clash_count) clash(es), $($bt.clash_check.neighbour_parts_added) neighbour part(s))" }
 

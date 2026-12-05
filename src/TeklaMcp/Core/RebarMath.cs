@@ -218,6 +218,7 @@ namespace TeklaMcp.Core
         public static double[] Cross(double[] a, double[] b) => new[] { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
 
         /// <summary>Distances between neighbouring bars from their centre points, ordered along the line from the first centre to the one farthest from it.
+        /// Centres within 1 mm along that line count as one bar position (0.4.3 MCP test: a footing set's mark gave 17 centres for 9 bars), so the result has positions − 1 entries.
         /// shortcut: assumes the bars are laid out along one line (a set or group); a 2D layout would give wrong neighbours.</summary>
         public static List<double> Spacings(IList<double[]> centres)
         {
@@ -227,7 +228,7 @@ namespace TeklaMcp.Core
             var u = Unit(new[] { far[0] - a[0], far[1] - a[1], far[2] - a[2] });
             if (u == null) return new List<double>();
             var t = centres.Select(c => (c[0] - a[0]) * u[0] + (c[1] - a[1]) * u[1] + (c[2] - a[2]) * u[2]).OrderBy(x => x).ToList();
-            return Enumerable.Range(1, t.Count - 1).Select(i => t[i] - t[i - 1]).ToList();
+            return Enumerable.Range(1, t.Count - 1).Select(i => t[i] - t[i - 1]).Where(d => d > 1).ToList();
         }
 
         public static double[] Unit(double[] a)
