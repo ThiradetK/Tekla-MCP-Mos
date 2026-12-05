@@ -108,6 +108,8 @@ MCP server (`TeklaMcp.exe`) that connects Claude Desktop and Claude Code to Tekl
     - A 400x400 column set 300 mm into a footing: the preview warns. Footing rebar under it needed no flip (min cover 50, no points outside), so the failed-flip warning was not reached.
     - Two marks of one view moved [15, 0] in one call: both read back at their new ids.
   - Not testable from the API: a save that fails in `CloseActiveDrawing`, and Tekla placing a moved mark elsewhere (the case `MovedElsewhere` handles).
+  - Committed `413e5cd`. All 7 commits pushed to GitHub on 2026-12-06 with the user's request (`b8d3a05..413e5cd`).
+- Installer 0.4.5 built 2026-12-06 (user: "build install version ใหม่"; `dist\TeklaMcp-Setup-0.4.5.exe`, 79 tools, not signed; review fixes `413e5cd`): 250 unit tests and the smoke test pass. Installed over 0.4.4 on 2026-12-06 01:23 with the same method as 0.3.1 (`dist\install-0.4.5.ps1`): the 76 installed files equal the build, the Claude Desktop config did not change, the setup log shows "rebar grades: check exit code 0, nothing to add", and `--doctor` (connected to Rebar-from-MCP) passes on the installed exe. Backup: `%LOCALAPPDATA%\TeklaMcp\backup\0.4.4_20261206_012258`. Running servers stay on 0.4.4 until Claude restarts; not yet called through MCP.
 - Scope of first round: Phase 0–3 + installer (7a) + docs (8). Round 2: Phase 4–7b.
 - Build: `powershell -ExecutionPolicy Bypass -File build.ps1 [-Smoke] [-Installer]` (restore → build → unit tests → optional stdio smoke test → optional installer).
 
