@@ -96,9 +96,14 @@ namespace TeklaMcp.Tools.Modify
         private static JObject LegFaces() => S.Array(S.Object(new JObject
         {
             ["contour_mm"] = Points("Flat polygon (3-99 points, global mm) on the concrete surface the bar legs follow."),
-            ["cover_mm"] = S.Number("Cover from this face to the bar surface, mm. Measured from the generated bars after apply and corrected.", 0),
+            ["cover_mm"] = S.Number("Cover from this face to the bar surface, mm. from_legface_bar_edge (default): required; measured from the generated bars after apply and corrected. " +
+                                    "from_concrete_cover: optional check value only (default: the predicted cover).", 0),
+            ["offset_type"] = S.String("from_legface_bar_edge (default): the leg sits at cover_mm and keeps it. from_concrete_cover: the leg follows the part's concrete covers " +
+                                       "(tekla_set_rebar_set_covers) + additional_offset_mm, as Tekla's dialog does; a later change of the part covers moves it. Preview predicts the cover for global part covers " +
+                                       "(top / bottom / sides; Tekla's own 25 mm without them); local covers are not predicted.", new[] { "from_legface_bar_edge", "from_concrete_cover" }),
+            ["additional_offset_mm"] = S.Number("from_concrete_cover only: added to the part cover, mm. Default 0."),
             ["reversed"] = S.Boolean("Reverse the face side (Tekla RebarLegFace.Reversed). Default false.")
-        }, "contour_mm", "cover_mm"), "Leg faces (1-" + TeklaRebar.MaxLegFaces + "), in bar order. A closed stirrup is 4 faces around the section with close_shape false.");
+        }, "contour_mm"), "Leg faces (1-" + TeklaRebar.MaxLegFaces + "), in bar order. A closed stirrup is 4 faces around the section with close_shape false.");
 
         private static JObject Guidelines() => S.Array(S.Object(new JObject
         {
@@ -282,7 +287,7 @@ namespace TeklaMcp.Tools.Modify
 
             yield return new WorkerWriteTool(w, "tekla_create_rebar", "Create reinforcement",
                 "Create reinforcement in a concrete part. kind=set (default): a Tekla rebar set from leg_faces + guidelines; Tekla generates the bars on commit, " +
-                "and the cover of each leg face is measured from the bars and corrected to cover_mm. Bar ends stop at Tekla's own end cover unless end_cover is given (1 leg face). " +
+                "and the cover of each leg face is measured from the bars and corrected to cover_mm (leg faces with offset_type from_concrete_cover follow the part covers instead and are only measured). Bar ends stop at Tekla's own end cover unless end_cover is given (1 leg face). " +
                 "After apply every bar is checked against the part solid: signed cover below the requested cover (leg faces, end_cover) or points outside every part = verification ok:false. " +
                 "The preview predicts the bar count of a target spacing zone, warns when the real spacing is larger, and warns when stirrup bends do not fit (W < 2R + d). " +
                 "kind=single / group: points_mm is the bar shape polygon; a group is distributed from start_mm to end_mm at target spacing_mm. " +
@@ -387,7 +392,7 @@ namespace TeklaMcp.Tools.Modify
                 new[] { "rebar1_guid", "rebar2_guid", "type", "offset_mm", "bar_positions" }, "create_rebar_splice");
 
             yield return new WorkerWriteTool(w, "tekla_create_rebar_end_detail", "Create rebar end detail modifier",
-                "Add an end detail modifier (hook, cranking or threading) to the bar ends of a rebar set that the curve crosses. Standard hook shapes use Tekla's own dimensions; give angle/radius/length with custom_hook. Values not given are left to Tekla.",
+                "Add an end detail modifier (hook, cranking or threading) to the bar ends of a rebar set that the curve crosses. Standard hook shapes use Tekla's own dimensions; give angle/radius/length with custom_hook. Values not given are left to Tekla. Apply measures the cover of every leg face before and after (leg_cover_check): a from_legface_bar_edge face that moved (not seen since the cover measurement fix: 135° hooks on an open stirrup move no leg) is set back to its cover before the modifier when bars_affected is all_bars; otherwise the move is a mismatch.",
                 ToolLevel.Write, ModifierBase(new JObject
                 {
                     ["hook"] = S.Object(new JObject

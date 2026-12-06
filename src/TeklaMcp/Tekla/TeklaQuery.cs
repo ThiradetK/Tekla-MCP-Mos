@@ -52,6 +52,8 @@ namespace TeklaMcp.Tekla
                     page.Add((row, o));
                 }
                 if (qty) AddQuantitiesBulk(m, page);
+                foreach (var (row, o) in page.Where(p => p.obj is TSM.RebarSet || p.obj is TSM.Reinforcement))   // report 0.4.5 item 4
+                    if (TeklaWrite.Box(o) is var b && b != null) row["bounding_box_mm"] = new JObject { ["min"] = P(b.Value.min), ["max"] = P(b.Value.max) };
                 if ((bool?)a["top_level"] ?? false)
                 {
                     var parts = page.Where(p => p.obj is TSM.Part).ToList();
@@ -394,26 +396,46 @@ namespace TeklaMcp.Tekla
         {
             var names = a["types"]?.Values<string>().ToList() ?? new List<string>();
             bool selection = (bool?)a["selection"] ?? false;
-            if (names.Count == 0 && !selection) names.Add("part");
+            if (names.Count == 0 && !selection) names.Add(a["father_part_guids"] is JArray fa && fa.Count > 0 ? "rebar_set" : "part");
             var types = names.Select(n => TypeMap.TryGetValue(n, out var t) ? t : throw new TeklaException("invalid_type", "Unknown object type: " + n)).ToArray();
 
-            TSM.ModelObjectEnumerator en;
-            if (selection) en = new TSM.UI.ModelObjectSelector().GetSelectedObjects();
-            else if (a["bbox"] is JObject bb) en = m.GetModelObjectSelector().GetObjectsByBoundingBox(Pt(bb["min"]), Pt(bb["max"]));
-            else en = m.GetModelObjectSelector().GetAllObjectsWithType(types);
+            IEnumerable<TSM.ModelObject> source;
+            var fathers = a["father_part_guids"] as JArray;
+            if (fathers != null && fathers.Count > 0) source = ChildrenOf(m, fathers, selection || a["bbox"] != null);
+            else if (selection) source = Each(new TSM.UI.ModelObjectSelector().GetSelectedObjects());
+            else if (a["bbox"] is JObject bb) source = Each(m.GetModelObjectSelector().GetObjectsByBoundingBox(Pt(bb["min"]), Pt(bb["max"])));
+            else source = Each(m.GetModelObjectSelector().GetAllObjectsWithType(types));
 
-            bool checkType = selection || a["bbox"] is JObject;
+            bool checkType = selection || a["bbox"] is JObject || fathers?.Count > 0;
             // Spike S9: bbox/selection return the RebarSet, not its bars; "rebar" must still include the generated bars.
             bool expandSets = checkType && types.Contains(typeof(TSM.Reinforcement));
             // report M-06: Tekla's box selection also returns objects that only touch the box
             var inside = !selection && a["bbox"] is JObject ib && (string)ib["mode"] == "inside" ? (lo: Pt(ib["min"]), hi: Pt(ib["max"])) : ((T3D.Point lo, T3D.Point hi)?)null;
             var seen = new HashSet<Guid>();
-            foreach (var o in Each(en))
+            foreach (var o in source)
             {
                 if (expandSets && o is TSM.RebarSet rs)
                     foreach (var bar in Each(rs.GetReinforcements())) if ((inside == null || Within(bar, inside.Value)) && seen.Add(bar.Identifier.GUID)) yield return bar;
                 if ((!checkType || types.Length == 0 || types.Any(t => t.IsInstanceOfType(o))) && (inside == null || Within(o, inside.Value)) && seen.Add(o.Identifier.GUID)) yield return o;
             }
+        }
+
+        /// <summary>Report 0.4.5 item 4: the rebar objects of the given parts and the rebar sets of their bars (a set can also hold bars in other parts).</summary>
+        private static IEnumerable<TSM.ModelObject> ChildrenOf(TSM.Model m, JArray guids, bool withOtherSource)
+        {
+            if (withOtherSource) throw new TeklaException("invalid_arguments", "father_part_guids cannot be combined with selection or bbox.");
+            var (found, missing) = Fetch(m, guids);
+            if (missing.Count > 0) throw new TeklaException("invalid_arguments", "Objects not found: " + string.Join(", ", missing.Take(20)));
+            var notParts = found.Where(o => !(o is TSM.Part)).Select(o => o.Identifier.GUID.ToString()).ToList();
+            if (notParts.Count > 0) throw new TeklaException("invalid_arguments", "father_part_guids must be parts: " + string.Join(", ", notParts.Take(20)));
+            var list = new List<TSM.ModelObject>();
+            foreach (var p in found.Cast<TSM.Part>())
+                foreach (var r in Each(p.GetReinforcements()))
+                {
+                    if ((r as TSM.SingleRebar)?.GetRebarSet() is TSM.RebarSet set) list.Add(set);
+                    list.Add(r);
+                }
+            return list;
         }
 
         private static bool Within(TSM.ModelObject o, (T3D.Point lo, T3D.Point hi) box)
@@ -499,6 +521,13 @@ namespace TeklaMcp.Tekla
             return r.Count > 0 ? r : null;
         }
 
+        /// <summary>The part a rebar object is in. A set through its first bar: sets made in the Tekla UI read FatherPart = null (report 0.4.5 item 4, spike S9).</summary>
+        internal static TSM.Part FatherOf(TSM.ModelObject o)
+        {
+            if (o is TSM.RebarSet s) o = (TSM.ModelObject)s.FatherPart ?? Each(s.GetReinforcements()).OfType<TSM.Reinforcement>().FirstOrDefault();
+            return o as TSM.Part ?? (o as TSM.Reinforcement)?.Father as TSM.Part;
+        }
+
         internal static JObject Brief(TSM.ModelObject o)
         {
             var r = new JObject { ["guid"] = o.Identifier.GUID.ToString(), ["id"] = o.Identifier.ID, ["type"] = o.GetType().Name };
@@ -521,7 +550,7 @@ namespace TeklaMcp.Tekla
                 case TSM.RebarSet rs:
                     r["name"] = rs.RebarProperties?.Name; r["material"] = rs.RebarProperties?.Grade; r["profile"] = rs.RebarProperties?.Size;
                     r["class"] = rs.RebarProperties?.Class.ToString();
-                    if (rs.FatherPart != null) r["father_guid"] = rs.FatherPart.Identifier.GUID.ToString();
+                    if ((rs.FatherPart ?? FatherOf(rs)) is TSM.Part fp) r["father_guid"] = fp.Identifier.GUID.ToString();
                     break;
                 case TSM.BoltGroup bg:
                     r["name"] = bg.BoltStandard + " M" + bg.BoltSize; r["profile"] = "M" + bg.BoltSize; r["material"] = bg.BoltStandard;

@@ -156,15 +156,20 @@ namespace TeklaMcp.Tekla
                     // report M-11 (batch clash check): new rebar is checked against the part it is in; modifiers and other non-solid objects are left out
                     foreach (var grp in objs.Where(o => !IsSolid(o)).GroupBy(o => o.GetType().Name)) skipped[grp.Key] = grp.Count();
                     objs = objs.Where(IsSolid).ToList();
-                    foreach (var f in objs.Select(FatherPart).Where(x => x != null).ToList())
+                    foreach (var f in objs.Select(TeklaQuery.FatherOf).Where(x => x != null).ToList())
                         if (!objs.Any(o => o.Identifier.GUID == f.Identifier.GUID)) objs.Add(f);
                 }
                 if (objs.Count == 0) throw new TeklaException("invalid_arguments", "No objects to check.");
                 // Phase 15 test 2026-11-29: with too many bars the time limit does not help. Tekla keeps computing with the API blocked
                 // (the slab alone, 10106 bars in a few sets, > 60 s), so the number of bars is limited before Tekla is asked.
-                int bars = AddChildren(objs, (bool?)a["include_rebar"] ?? false, (bool?)a["include_bolts"] ?? false, TeklaText.MaxClashBars,
+                bool autoSplit = (bool?)a["auto_split"] ?? false;
+                if (autoSplit && (bool?)a["with_neighbour_parts"] == true) throw new TeklaException("invalid_arguments", "auto_split cannot be combined with with_neighbour_parts (the rounds are grouped by touching parts already).");
+                List<List<TSM.ModelObject>> rounds = null; JObject split = null;
+                int bars;
+                if (autoSplit) (rounds, bars, split) = Split(objs, (bool?)a["include_rebar"] ?? false, (bool?)a["include_bolts"] ?? false, TeklaText.MaxClashBars);
+                else bars = AddChildren(objs, (bool?)a["include_rebar"] ?? false, (bool?)a["include_bolts"] ?? false, TeklaText.MaxClashBars,
                     "More than " + TeklaText.MaxClashBars + " bars to check (all bars of each rebar set count). Tekla can stop responding for minutes; nothing was started. " +
-                    "Check fewer parts at a time (filter, bbox or guids). Rebar in a single part above the limit cannot be checked here.");
+                    "Check fewer parts at a time (filter, bbox or guids), or set auto_split to check them in rounds. Rebar in a single part above the limit cannot be checked here.");
                 // report M-11: Tekla checks only the selected objects against each other, so a batch's new objects need the parts around them.
                 // With include_rebar the rebar in those boxes is added too (review 2026-12-06: a beam through a footing's bars was not reported); it counts against the bar limit.
                 int neighbours = 0, neighbourRebar = 0;
@@ -189,43 +194,41 @@ namespace TeklaMcp.Tekla
                         }
                     }
                 }
+                if (rounds == null) rounds = new List<List<TSM.ModelObject>> { objs };
+                var all = rounds.SelectMany(x => x).ToList();
                 var checkedTypes = new JObject();
-                foreach (var grp in objs.GroupBy(o => o is TSM.Part ? "part" : o is TSM.RebarSet ? "rebar_set" : o is TSM.Reinforcement ? "rebar" : o is TSM.BoltGroup ? "bolt" : "other")) checkedTypes[grp.Key] = grp.Count();
+                foreach (var grp in all.GroupBy(o => o is TSM.Part ? "part" : o is TSM.RebarSet ? "rebar_set" : o is TSM.Reinforcement ? "rebar" : o is TSM.BoltGroup ? "bolt" : "other")) checkedTypes[grp.Key] = grp.Count();
 
                 double minDistance = (double?)a["min_distance_mm"] ?? 0;
                 int wait = Math.Max(5, (int?)a["wait_seconds"] ?? 55);
                 int offset = (int?)a["offset"] ?? 0, limit = (int?)a["limit"] ?? 100;
+                bool summaryOnly = (bool?)a["summary_only"] ?? false;
 
                 var ui = new TSM.UI.ModelObjectSelector();
                 var before = new ArrayList(TeklaQuery.Each(ui.GetSelectedObjects()).ToList());
-                var clashes = new List<TSM.ClashCheckData>();
-                int reported = -1;
-                var done = new ManualResetEventSlim(false);
-                var events = new TSM.Events();
-                events.ClashDetected += d => { lock (clashes) clashes.Add(d); };
-                events.ClashCheckDone += n => { reported = n; done.Set(); };
-                events.Register();
-                bool finished;
+                var list = new List<TSM.ClashCheckData>(); var keys = new HashSet<string>();
+                int reported = 0, roundsRun = 0; bool finished = true;
                 try
                 {
-                    if (!ui.Select(new ArrayList(objs))) throw new TeklaException("tekla_error", "Tekla refused to select the objects for the clash check.");
-                    if (!m.GetClashCheckHandler().RunClashCheckWithOptions(false, false, minDistance, true))
-                        throw new TeklaException("tekla_error", "Tekla refused to start the clash check.");
-                    finished = done.Wait(TimeSpan.FromSeconds(Math.Max(5, wait - clock.Elapsed.TotalSeconds)));   // collecting the objects took part of the time
-                    if (!finished) m.GetClashCheckHandler().StopClashCheck();
+                    foreach (var round in rounds)
+                    {
+                        double left = wait - clock.Elapsed.TotalSeconds;   // collecting the objects and earlier rounds took part of the time
+                        if (roundsRun > 0 && left < 5) { finished = false; break; }
+                        var got = RunRound(m, ui, round, minDistance, Math.Max(5, left), out bool done, out int n);
+                        roundsRun++; reported += Math.Max(0, n);
+                        // a pair in two rounds (a rebar set reached from two parts) is reported once
+                        foreach (var c in got) if (keys.Add(TypeName(c.Type) + "|" + string.Join("|", new[] { c.Object1?.Identifier.ID ?? 0, c.Object2?.Identifier.ID ?? 0 }.OrderBy(x => x)))) list.Add(c);
+                        if (!done) { finished = false; break; }
+                    }
                 }
-                finally
-                {
-                    events.UnRegister();
-                    ui.Select(before);
-                }
+                finally { ui.Select(before); }
 
-                List<TSM.ClashCheckData> list; lock (clashes) list = clashes.ToList();
+                var rows = list.Select(c => ClashRow(m, c)).ToList();
                 var byType = new JObject();
                 foreach (var grp in list.GroupBy(c => TypeName(c.Type))) byType[grp.Key] = grp.Count();
                 var r = new JObject
                 {
-                    ["checked_objects"] = objs.Count,
+                    ["checked_objects"] = all.Select(o => o.Identifier.GUID).Distinct().Count(),
                     ["checked_by_type"] = checkedTypes,
                     ["checked_bars"] = bars,
                     ["not_reported_by_tekla"] = new JArray(TeklaText.ClashGaps),
@@ -234,12 +237,14 @@ namespace TeklaMcp.Tekla
                     ["reported_by_tekla"] = reported,
                     ["min_distance_mm"] = minDistance,
                     ["by_type"] = byType,
-                    ["offset"] = offset,
-                    ["items"] = new JArray(list.Skip(offset).Take(limit).Select(c => ClashRow(m, c)))
+                    ["summary"] = Summary(rows),
+                    ["offset"] = offset
                 };
+                if (!summaryOnly) r["items"] = new JArray(rows.Skip(offset).Take(limit));
+                if (split != null) { split["rounds_run"] = roundsRun; r["auto_split"] = split; }
                 if (skipped.Count > 0) r["skipped_types"] = skipped;
                 if ((bool?)a["with_neighbour_parts"] == true) { r["neighbour_parts_added"] = neighbours; if ((bool?)a["include_rebar"] == true) r["neighbour_rebar_added"] = neighbourRebar; }
-                if (!finished) r["warning"] = "Clash check did not finish within " + wait + " s and was stopped; results are partial. Check fewer objects or raise teklaTimeoutSeconds.";
+                if (!finished) r["warning"] = "Clash check did not finish within " + wait + " s (" + roundsRun + " of " + rounds.Count + " round(s) run) and was stopped; results are partial. Check fewer objects or raise teklaTimeoutSeconds.";
                 return r;
             });
         }
@@ -269,14 +274,85 @@ namespace TeklaMcp.Tekla
             return bars;
         }
 
+        /// <summary>One Tekla clash check of the given objects (they are selected for it; the caller restores the selection).</summary>
+        private static List<TSM.ClashCheckData> RunRound(TSM.Model m, TSM.UI.ModelObjectSelector ui, List<TSM.ModelObject> objs, double minDistance, double seconds, out bool finished, out int reported)
+        {
+            var clashes = new List<TSM.ClashCheckData>();
+            int n = -1;
+            var done = new ManualResetEventSlim(false);
+            var events = new TSM.Events();
+            events.ClashDetected += d => { lock (clashes) clashes.Add(d); };
+            events.ClashCheckDone += k => { n = k; done.Set(); };
+            events.Register();
+            try
+            {
+                if (!ui.Select(new ArrayList(objs))) throw new TeklaException("tekla_error", "Tekla refused to select the objects for the clash check.");
+                if (!m.GetClashCheckHandler().RunClashCheckWithOptions(false, false, minDistance, true))
+                    throw new TeklaException("tekla_error", "Tekla refused to start the clash check.");
+                finished = done.Wait(TimeSpan.FromSeconds(seconds));
+                if (!finished) m.GetClashCheckHandler().StopClashCheck();
+            }
+            finally { events.UnRegister(); }
+            reported = n;
+            lock (clashes) return clashes.ToList();
+        }
+
+        /// <summary>
+        /// Report 0.4.5 item 5 (auto_split): one unit per part (the part, its rebar as sets, its bolts) and per other given object, packed into rounds of at most maxBars
+        /// with touching parts kept together where possible (ClashRounds.Pack). Touching part pairs in different rounds are listed: their objects were not checked against each other.
+        /// </summary>
+        private static (List<List<TSM.ModelObject>> rounds, int bars, JObject info) Split(List<TSM.ModelObject> objs, bool rebar, bool bolts, int maxBars)
+        {
+            var seen = new HashSet<Guid>();
+            var units = new List<(List<TSM.ModelObject> objs, int bars, TSM.Part part)>();
+            int BarsOf(TSM.ModelObject o) => (o is TSM.RebarSet set ? TeklaQuery.Each(set.GetReinforcements()).OfType<TSM.Reinforcement>() : new[] { o }.OfType<TSM.Reinforcement>()).Sum(x => x.GetNumberOfRebars());
+            foreach (var p in objs.OfType<TSM.Part>())
+            {
+                if (!seen.Add(p.Identifier.GUID)) continue;
+                var u = new List<TSM.ModelObject> { p };
+                if (rebar) foreach (var b in TeklaQuery.Each(p.GetReinforcements())) { var o = (b as TSM.SingleRebar)?.GetRebarSet() ?? b; if (seen.Add(o.Identifier.GUID)) u.Add(o); }
+                if (bolts) foreach (var b in TeklaQuery.Each(p.GetBolts())) if (seen.Add(b.Identifier.GUID)) u.Add(b);
+                units.Add((u, u.Sum(BarsOf), p));
+            }
+            foreach (var o in objs.Where(o => !(o is TSM.Part))) if (seen.Add(o.Identifier.GUID)) units.Add((new List<TSM.ModelObject> { o }, BarsOf(o), null));
+            var big = units.Where(u => u.bars > maxBars).ToList();
+            if (big.Count > 0) throw new TeklaException("invalid_arguments", big.Count + " part(s) or object(s) alone have more than " + maxBars + " bars (e.g. " + big[0].objs[0].Identifier.GUID + ": " + big[0].bars +
+                " bars); Tekla can stop responding for minutes, so they cannot be checked here. Nothing was started.");
+            var boxes = units.Select(u => u.part == null ? null : TeklaWrite.Box(u.part)).ToList();
+            const double tol = 1;   // mm: parts that only touch count as touching
+            var touching = new List<(int, int)>();
+            for (int i = 0; i < units.Count; i++)
+                for (int j = i + 1; j < units.Count; j++)
+                {
+                    var a = boxes[i]; var b = boxes[j];
+                    if (a != null && b != null && a.Value.min.X <= b.Value.max.X + tol && b.Value.min.X <= a.Value.max.X + tol && a.Value.min.Y <= b.Value.max.Y + tol &&
+                        b.Value.min.Y <= a.Value.max.Y + tol && a.Value.min.Z <= b.Value.max.Z + tol && b.Value.min.Z <= a.Value.max.Z + tol) touching.Add((i, j));
+                }
+            var round = ClashRounds.Pack(units.Select(u => u.bars).ToList(), touching, maxBars);
+            int count = round.Length == 0 ? 0 : round.Max() + 1;
+            var rounds = Enumerable.Range(0, count).Select(k => units.Where((u, i) => round[i] == k).SelectMany(u => u.objs).ToList()).ToList();
+            var apart = touching.Where(t => round[t.Item1] != round[t.Item2]).ToList();
+            var info = new JObject
+            {
+                ["rounds"] = count,
+                ["bars_per_round"] = new JArray(Enumerable.Range(0, count).Select(k => units.Where((u, i) => round[i] == k).Sum(u => u.bars))),
+                ["touching_pairs_in_different_rounds"] = apart.Count,
+                ["pairs_not_checked_together"] = new JArray(apart.Take(50).Select(t => new JArray(units[t.Item1].part.Identifier.GUID.ToString(), units[t.Item2].part.Identifier.GUID.ToString()))),
+                ["method"] = "One unit per part (with its rebar sets and bolts); units are packed into rounds of at most " + maxBars + " bars in breadth-first order over touching bounding boxes (1 mm), so touching parts share a round where they fit. " +
+                             "Objects of touching parts in different rounds were not checked against each other (pairs_not_checked_together, first 50): check those pairs with guids."
+            };
+            return (rounds, units.Sum(u => u.bars), info);
+        }
+
+        private static JObject Summary(List<JObject> rows) => new JObject
+        {
+            ["same_father"] = rows.Count(x => (bool?)x["same_father"] == true),
+            ["different_father"] = rows.Count(x => (bool?)x["same_father"] == false),
+            ["by_pair"] = ClashRounds.ByPair(rows)
+        };
+
         private static bool IsSolid(TSM.ModelObject o) => o is TSM.Part || o is TSM.Reinforcement || o is TSM.RebarSet || o is TSM.BoltGroup;
 
-        /// <summary>The part a rebar object is in (a set through its first bar: spike S9, the set's FatherPart can stay null).</summary>
-        private static TSM.Part FatherPart(TSM.ModelObject o)
-        {
-            if (o is TSM.RebarSet s) o = TeklaQuery.Each(s.GetReinforcements()).OfType<TSM.Reinforcement>().FirstOrDefault();
-            return (o as TSM.Reinforcement)?.Father as TSM.Part;
-        }
 
         private static JObject ClashRow(TSM.Model m, TSM.ClashCheckData c)
         {
@@ -285,12 +361,14 @@ namespace TeklaMcp.Tekla
             var o2 = c.Object2 == null ? null : m.SelectModelObject(c.Object2.Identifier);
             // Tested 2026-11-26 on two crossing beams: Overlap = 0 and GetIntersectionBoundingBoxes returns an empty list,
             // so no clash size is reported; tekla_overlap is Tekla's raw value (no documented unit).
+            var f1 = o1 == null ? null : TeklaQuery.FatherOf(o1); var f2 = o2 == null ? null : TeklaQuery.FatherOf(o2);
             return new JObject
             {
                 ["type"] = TypeName(c.Type),
                 ["tekla_overlap"] = c.Overlap,
                 ["object1"] = o1 == null ? null : TeklaQuery.Brief(o1),
-                ["object2"] = o2 == null ? null : TeklaQuery.Brief(o2)
+                ["object2"] = o2 == null ? null : TeklaQuery.Brief(o2),
+                ["same_father"] = f1 == null || f2 == null ? null : (JToken)(f1.Identifier.GUID == f2.Identifier.GUID)   // report 0.4.5 item 5: both in one part (e.g. main bars x stirrups)
             };
         }
 

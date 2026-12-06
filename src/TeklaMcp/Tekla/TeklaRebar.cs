@@ -25,7 +25,38 @@ namespace TeklaMcp.Tekla
         private readonly TeklaQuery _query;
         public TeklaRebar(TeklaSession session, TeklaQuery query) { _session = session; _query = query; }
 
-        private sealed class Face { public List<T3D.Point> Pts; public double Cover; public bool Reversed; }
+        /// <summary>Cover: requested (from_legface_bar_edge) or the caller's check value (from_concrete_cover, optional). FromPart faces follow the part covers + Additional;
+        /// Expected = predicted cover from the part covers (null when it cannot be predicted). Want = the value checked after apply.</summary>
+        private sealed class Face
+        {
+            public List<T3D.Point> Pts; public double? Cover; public bool Reversed; public bool FromPart; public double Additional; public double? Expected; public string ExpectedFrom;
+            public double? Want => Cover ?? Expected;
+        }
+
+        /// <summary>
+        /// Report 0.4.5 item 1: predicted cover of a from_concrete_cover leg face = part cover UDA + additional offset (spike S19: without the UDA Tekla used 25).
+        /// shortcut: global covers only (top / bottom by the face's height in the part, sides for vertical faces); local covers are not predicted, give cover_mm to check them.
+        /// </summary>
+        private static void PredictFromPart(TSM.Part father, Face f)
+        {
+            int cs = 0;
+            if (father.GetUserProperty(RebarCovers.CoordUda, ref cs) && cs != 0) { f.ExpectedFrom = "not predicted: the part uses local covers"; return; }
+            var pts = Arr(f.Pts); var n = RebarMath.Normal(pts);
+            if (n == null) return;
+            string field;
+            if (Math.Abs(n[2]) > 0.7)
+            {
+                var s = father.GetSolid();
+                field = pts.Average(q => q[2]) > (s.MinimumPoint.Z + s.MaximumPoint.Z) / 2 ? "top" : "bottom";
+            }
+            else if (Math.Abs(n[2]) < 0.3) field = "sides";
+            else { f.ExpectedFrom = "not predicted: sloped leg face"; return; }
+            double v = 0;
+            bool set = father.GetUserProperty(RebarCovers.Uda(field), ref v) && v > 0;
+            f.Expected = (set ? v : 25) + f.Additional;
+            f.ExpectedFrom = set ? "part cover " + field + " " + v + " mm (" + RebarCovers.Uda(field) + ") + additional_offset_mm " + f.Additional
+                                 : "no " + RebarCovers.Uda(field) + " on the part: Tekla's own 25 mm (spike S19) + additional_offset_mm " + f.Additional;
+        }
 
         // ================= create set =================
 
@@ -34,6 +65,7 @@ namespace TeklaMcp.Tekla
             var father = W.Part(m, (string)p["father_part_guid"], "father_part_guid");
             var cat = Catalog((string)p["grade"], (string)p["size"], (string)p["usage"]);
             var faces = Faces(p["leg_faces"], "leg_faces");
+            foreach (var f in faces.Where(x => x.FromPart)) PredictFromPart(father, f);
             var guides = Guidelines(p["guidelines"]);
             int layer = (int?)p["layer_order_number"] ?? 1;
             if (layer < 1) throw W.Invalid("layer_order_number must be 1 or more.");
@@ -43,7 +75,10 @@ namespace TeklaMcp.Tekla
             var warnings = new JArray();
             if (RebarNames.Warning((string)p["name"]) is string nameWarning) warnings.Add(nameWarning);
             var prediction = SpacingPrediction(guides, warnings);
-            foreach (var (face, width) in RebarMath.LegWidths(faces.Select(f => Arr(f.Pts)).ToList(), faces.Select(f => f.Cover).ToList(), d, close || faces.Count >= 4))
+            if (faces.Any(f => f.Want == null))
+                warnings.Add("leg face(s) " + string.Join(", ", faces.Select((f, i) => (f, i)).Where(x => x.f.Want == null).Select(x => x.i)) + ": from_concrete_cover without cover_mm and the cover cannot be predicted (" +
+                             faces.First(f => f.Want == null).ExpectedFrom + "); their cover is only measured and reported after apply, and the bend width check is skipped.");
+            else foreach (var (face, width) in RebarMath.LegWidths(faces.Select(f => Arr(f.Pts)).ToList(), faces.Select(f => f.Want.Value).ToList(), d, close || faces.Count >= 4))
                 if (width < 2 * radius + d)
                     warnings.Add("leg face " + face + ": straight width between the bends W = " + Math.Round(width, 1) + " mm (neighbour faces − covers − d) is less than 2R + d = " +
                                  Math.Round(2 * radius + d, 1) + " mm (R " + radius + " = bend radius of the " + cat["usage"] + " catalog row, d " + d + " = actual diameter); the bends do not fit.");
@@ -101,7 +136,7 @@ namespace TeklaMcp.Tekla
             if (bars == 0) mism.Add("the set has no bars after apply");
             if (guides.Count == 1 && prediction[0]["bars"] != null && (int)prediction[0]["bars"] != bars)
                 mism.Add("bar count " + bars + ", predicted " + prediction[0]["bars"] + " (target spacing rule, PLAN 11.2.2)");
-            double required = faces.Min(f => f.Cover);
+            double required = faces.Where(f => f.Want != null).Select(f => f.Want.Value).DefaultIfEmpty(0).Min();
             if (endCover != null) required = Math.Min(required, Math.Min((double)endCover["start_mm"], (double)endCover["end_mm"]));
             if (p["_required_cover_mm"] != null) required = (double)p["_required_cover_mm"];   // internal (not in the schema): set by tekla_create_footing_rebar
             row["geometry_check"] = VerifyBars(m, s, required, endCover == null && p["_required_cover_mm"] == null, mism);
@@ -166,6 +201,7 @@ namespace TeklaMcp.Tekla
             }
 
             var before = kind == "end_detail" ? Signature(BarLines(Children(set), true)) : null;
+            var legBefore = kind == "end_detail" ? LegCovers(set) : null;
             mod.Father = set; mod.BarsAffected = bars;
             if (planned["first_affected_bar"] != null) mod.FirstAffectedBar = (int)planned["first_affected_bar"];
             foreach (var pt in curve) mod.Curve.AddContourPoint(new TSM.ContourPoint(pt, null));
@@ -180,6 +216,7 @@ namespace TeklaMcp.Tekla
             if ((int)row["set_bars_after"]["number_of_bars"] == 0) mism.Add("the rebar set has no bars after apply");
             if (before != null && before == Signature(BarLines(Children(set), true)))
                 mism.Add("the end detail modifier changed no bar: its curve does not cross the bars (put it at the bar ends or inside them)");
+            if (legBefore != null) { row["leg_cover_check"] = KeepLegCovers(m, set, legBefore, bars == TSM.BaseRebarModifier.BarsAffectedEnum.ALL_BARS, mism); row["set_bars_after"] = Bars(set); }
             if (row["set_bars_after"]["shape_codes"]?["99"] != null)
                 row["warnings"] = new JArray("Bars with shape 99 after this modifier: schedules show no DIM_A/B/C for them (see the custom_hook radius note).");
             // Reference cover: the smallest leg face offset (= the cover, FROM_LEGFACE_BAR_EDGE), as created and corrected by tekla_create_rebar.
@@ -297,6 +334,7 @@ namespace TeklaMcp.Tekla
         {
             var set = Set(m, p);
             var faces = Faces(p["leg_faces"], "leg_faces");
+            if (TeklaQuery.FatherOf(set) is TSM.Part father) foreach (var f in faces.Where(x => x.FromPart)) PredictFromPart(father, f);
             var planned = new JObject { ["type"] = "RebarSetAddition", ["rebar_set_guid"] = W.Guid(set), ["leg_faces"] = FacesJson(faces) };
             if (!apply) return W.Preview("Add " + faces.Count + " leg face(s) to rebar set " + W.Guid(set) + ".", planned);
 
@@ -321,15 +359,27 @@ namespace TeklaMcp.Tekla
 
         // ================= details (READ) =================
 
-        /// <summary>args: guid, include_bar_geometry, bar_limit</summary>
+        /// <summary>args: guid or guids (report 0.4.5 item 3: items + not_found, like tekla_get_objects), include_bar_geometry, bar_limit (per object)</summary>
         public JObject Details(JObject a)
         {
             var m = _session.RequireModel();
+            bool geo = (bool?)a["include_bar_geometry"] ?? false;
+            int limit = (int?)a["bar_limit"] ?? 50;
             return TeklaQuery.InGlobal(m, () =>
             {
-                var o = W.Single(m, (string)a["guid"], "guid");
-                bool geo = (bool?)a["include_bar_geometry"] ?? false;
-                int limit = (int?)a["bar_limit"] ?? 50;
+                if (a["guids"] == null) return DetailsOf(W.Single(m, (string)a["guid"], "guid"), geo, limit);
+                var (found, missing) = TeklaQuery.Fetch(m, a["guids"]);
+                var items = new JArray();
+                foreach (var o in found)
+                    try { items.Add(DetailsOf(o, geo, limit)); }
+                    catch (TeklaException e) { items.Add(new JObject { ["guid"] = W.Guid(o), ["type"] = o.GetType().Name, ["error"] = e.Message }); }
+                return new JObject { ["items"] = items, ["not_found"] = new JArray(missing) };
+            });
+        }
+
+        private JObject DetailsOf(TSM.ModelObject o, bool geo, int limit)
+        {
+            {
                 switch (o)
                 {
                     case TSM.RebarSet s: return SetJson(s, geo, limit);
@@ -346,7 +396,7 @@ namespace TeklaMcp.Tekla
                         return row;
                     default: throw W.Invalid("guid must be a rebar set, rebar modifier, rebar set addition or rebar (got " + o.GetType().Name + ").");
                 }
-            });
+            }
         }
 
         public const int MaxCheckBars = 5000;
@@ -514,7 +564,7 @@ namespace TeklaMcp.Tekla
                 ["guid"] = W.Guid(s), ["id"] = s.Identifier.ID, ["type"] = "RebarSet",
                 ["name"] = s.RebarProperties.Name, ["grade"] = s.RebarProperties.Grade, ["size"] = s.RebarProperties.Size, ["class"] = s.RebarProperties.Class,
                 ["bend_radius_mm"] = R(s.RebarProperties.BendingRadius), ["actual_diameter_mm"] = ActualDiameter(s.RebarProperties.Grade, s.RebarProperties.Size), ["layer_order_number"] = s.LayerOrderNumber, ["close_shape"] = s.CloseShape,
-                ["frozen_state"] = s.FrozenState.ToString().ToLowerInvariant(), ["father_part_guid"] = s.FatherPart == null ? null : W.Guid(s.FatherPart),
+                ["frozen_state"] = s.FrozenState.ToString().ToLowerInvariant(), ["father_part_guid"] = TeklaQuery.FatherOf(s) is TSM.Part fp ? W.Guid(fp) : null,
                 ["leg_faces"] = faces,
                 ["guidelines"] = new JArray(s.Guidelines.Select(GuidelineJson)),
                 ["not_read_back"] = new JArray(NotReadBack),
@@ -739,8 +789,8 @@ namespace TeklaMcp.Tekla
                 for (int i = 0; i < req.Count; i++) measured[i] = RebarMath.Cover(Arr(req[i].Pts), lines);
                 if (pass == 1 || !correct) break;
                 bool changed = false;
-                for (int i = 0; i < req.Count; i++)
-                    if (measured[i] != null && Math.Abs(measured[i].Value - req[i].Cover) > 0.2) { lf[i].AdditonalOffset += req[i].Cover - measured[i].Value; changed = true; }
+                for (int i = 0; i < req.Count; i++)   // from_concrete_cover faces follow the part covers: measured, never corrected
+                    if (!req[i].FromPart && measured[i] != null && Math.Abs(measured[i].Value - req[i].Cover.Value) > 0.2) { lf[i].AdditonalOffset += req[i].Cover.Value - measured[i].Value; changed = true; }
                 if (!changed) break;
                 if (!owner.Modify()) { mism.Add("Modify() returned false while correcting the cover"); break; }
                 m.CommitChanges();
@@ -748,16 +798,60 @@ namespace TeklaMcp.Tekla
             var report = new JArray();
             for (int i = 0; i < req.Count; i++)
             {
-                report.Add(new JObject
+                var row = new JObject
                 {
-                    ["leg_face"] = i, ["requested_cover_mm"] = req[i].Cover, ["measured_cover_mm"] = measured[i] == null ? null : (JToken)Math.Round(measured[i].Value, 1),
+                    ["leg_face"] = i, ["requested_cover_mm"] = req[i].Want, ["measured_cover_mm"] = measured[i] == null ? null : (JToken)Math.Round(measured[i].Value, 1),
                     ["additional_offset_mm"] = lf != null && i < lf.Count ? (JToken)R(lf[i].AdditonalOffset) : null
-                });
+                };
+                if (req[i].FromPart) { row["offset_type"] = "from_concrete_cover"; row["requested_from"] = req[i].Cover != null ? "cover_mm (check value)" : req[i].ExpectedFrom; }
+                report.Add(row);
                 if (measured[i] == null) mism.Add("leg face " + i + ": no bar found to measure the cover");
-                else if (Math.Abs(measured[i].Value - req[i].Cover) > CoverTol) mism.Add("leg face " + i + ": cover " + Math.Round(measured[i].Value, 1) + " mm, requested " + req[i].Cover + " mm");
+                else if (req[i].Want != null && Math.Abs(measured[i].Value - req[i].Want.Value) > CoverTol) mism.Add("leg face " + i + ": cover " + Math.Round(measured[i].Value, 1) + " mm, " + (req[i].FromPart ? "expected " : "requested ") + req[i].Want + " mm");
             }
             return report;
         }
+
+        /// <summary>Cover of every leg face of the set, measured from its bars without hooks (null = no bar).</summary>
+        private static double?[] LegCovers(TSM.RebarSet set)
+        {
+            var lines = BarLines(Children(set));
+            return set.LegFaces.Select(f => RebarMath.Cover(Pts(f.Contour), lines)).ToArray();
+        }
+
+        /// <summary>
+        /// Leg covers before and after an end detail (report 0.4.5 item 2). The 4-5.5 mm came from the cover measurement: the straight tip of the next
+        /// open leg counted for this face, so create_rebar over-corrected AdditonalOffset (fixed in RebarMath.Cover; Rebar-from-MCP 2026-12-06: the legs do
+        /// not move with 135° hooks). Kept as a check: from_legface_bar_edge faces that moved are corrected once (only when all bars are affected).
+        /// </summary>
+        private static JArray KeepLegCovers(TSM.Model m, TSM.RebarSet set, double?[] before, bool allBars, JArray mism)
+        {
+            set.Select();
+            var after = LegCovers(set);
+            bool changed = false;
+            for (int i = 0; i < before.Length && i < after.Length && i < set.LegFaces.Count; i++)
+                if (allBars && set.LegFaces[i].OffsetType == TSM.RebarLegFace.OffsetTypeEnum.FROM_LEGFACE_BAR_EDGE && before[i] != null && after[i] != null && Math.Abs(after[i].Value - before[i].Value) > 0.2)
+                { set.LegFaces[i].AdditonalOffset += before[i].Value - after[i].Value; changed = true; }
+            if (changed) { if (!set.Modify()) mism.Add("Modify() of the rebar set returned false while keeping the leg covers"); m.CommitChanges(); set.Select(); }
+            var now = changed ? LegCovers(set) : after;
+            var r = new JArray();
+            for (int i = 0; i < before.Length && i < now.Length; i++)
+            {
+                bool fromPart = i < set.LegFaces.Count && set.LegFaces[i].OffsetType == TSM.RebarLegFace.OffsetTypeEnum.FROM_CONCRETE_COVER;
+                r.Add(new JObject
+                {
+                    ["leg_face"] = i, ["offset_type"] = i < set.LegFaces.Count ? set.LegFaces[i].OffsetType.ToString().ToLowerInvariant() : null,
+                    ["cover_before_mm"] = Round1(before[i]), ["cover_after_modifier_mm"] = Round1(after[i]), ["cover_now_mm"] = Round1(now[i]),
+                    ["additional_offset_mm"] = i < set.LegFaces.Count ? (JToken)R(set.LegFaces[i].AdditonalOffset) : null
+                });
+                // from_concrete_cover faces follow the part covers: only reported here
+                if (!fromPart && before[i] != null && now[i] != null && Math.Abs(now[i].Value - before[i].Value) > CoverTol)
+                    mism.Add("leg face " + i + ": cover " + Round1(now[i]) + " mm after the end detail, " + Round1(before[i]) + " mm before" +
+                             (!allBars ? " (bars_affected is not all_bars, so the leg face was not corrected: it would move the other bars)" : ""));
+            }
+            return r;
+        }
+
+        private static JToken Round1(double? v) => v == null ? null : (JToken)Math.Round(v.Value, 1);
 
         // ================= parsing =================
 
@@ -771,16 +865,25 @@ namespace TeklaMcp.Tekla
                 var pts = W.Points(f, "contour_mm", 3, 99);
                 if (RebarMath.MaxOffPlane(Arr(pts)) > Tol) throw W.Invalid(field + "[" + i + "].contour_mm must be a flat polygon (all points in one plane).");
                 double? cover = (double?)f["cover_mm"];
-                if (cover == null || cover < 0) throw W.Invalid(field + "[" + i + "].cover_mm is required (mm from the leg face to the bar surface, 0 or more).");
-                list.Add(new Face { Pts = pts, Cover = cover.Value, Reversed = (bool?)f["reversed"] ?? false });
+                bool fromPart = Choice((string)f["offset_type"] ?? "from_legface_bar_edge", field + "[" + i + "].offset_type", "from_legface_bar_edge", "from_concrete_cover") == "from_concrete_cover";
+                if (cover < 0) throw W.Invalid(field + "[" + i + "].cover_mm must be 0 or more (mm).");
+                if (!fromPart && cover == null) throw W.Invalid(field + "[" + i + "].cover_mm is required with offset_type from_legface_bar_edge (mm from the leg face to the bar surface, 0 or more).");
+                if (!fromPart && f["additional_offset_mm"] != null) throw W.Invalid(field + "[" + i + "].additional_offset_mm is used only with offset_type from_concrete_cover (from_legface_bar_edge places the bar at cover_mm).");
+                list.Add(new Face { Pts = pts, Cover = cover, Reversed = (bool?)f["reversed"] ?? false, FromPart = fromPart, Additional = (double?)f["additional_offset_mm"] ?? 0 });
             }
             return list;
         }
 
-        private static JArray FacesJson(List<Face> faces) =>
-            new JArray(faces.Select(f => new JObject { ["contour_mm"] = new JArray(f.Pts.Select(TeklaQuery.P)), ["cover_mm"] = f.Cover, ["reversed"] = f.Reversed }));
+        private static JArray FacesJson(List<Face> faces) => new JArray(faces.Select(f =>
+        {
+            var j = new JObject { ["contour_mm"] = new JArray(f.Pts.Select(TeklaQuery.P)), ["cover_mm"] = f.Cover, ["reversed"] = f.Reversed };
+            if (!f.FromPart) return j;
+            j["offset_type"] = "from_concrete_cover"; j["additional_offset_mm"] = f.Additional;
+            j["expected_cover_mm"] = f.Expected; j["expected_from"] = f.ExpectedFrom;
+            return j;
+        }));
 
-        private static JArray StripCover(JArray faces) => new JArray(faces.Select(f => { var c = (JObject)f.DeepClone(); c.Remove("cover_mm"); return c; }));
+        private static JArray StripCover(JArray faces) => new JArray(faces.Select(f => { var c = (JObject)f.DeepClone(); c.Remove("cover_mm"); c.Remove("expected_cover_mm"); c.Remove("expected_from"); return c; }));
 
         /// <summary>Fields Select() does not return (Phase 9 apply test 2026-11-28): checked through the generated bars instead.</summary>
         public static readonly string[] NotReadBack = { "layer_order_number", "guidelines[].zones" };
@@ -852,7 +955,9 @@ namespace TeklaMcp.Tekla
 
         private static TSM.RebarLegFace LegFace(Face f)
         {
-            var lf = new TSM.RebarLegFace { Reversed = f.Reversed, OffsetType = TSM.RebarLegFace.OffsetTypeEnum.FROM_LEGFACE_BAR_EDGE, AdditonalOffset = f.Cover };
+            var lf = f.FromPart
+                ? new TSM.RebarLegFace { Reversed = f.Reversed, OffsetType = TSM.RebarLegFace.OffsetTypeEnum.FROM_CONCRETE_COVER, AdditonalOffset = f.Additional }
+                : new TSM.RebarLegFace { Reversed = f.Reversed, OffsetType = TSM.RebarLegFace.OffsetTypeEnum.FROM_LEGFACE_BAR_EDGE, AdditonalOffset = f.Cover.Value };
             foreach (var pt in f.Pts) lf.Contour.AddContourPoint(new TSM.ContourPoint(pt, null));
             return lf;
         }

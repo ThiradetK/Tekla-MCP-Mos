@@ -210,6 +210,13 @@ Settings → Apps → Installed apps → **Tekla MCP Server** → Uninstall
   - `tekla_create_rebar` preview เตือนเมื่อ set ใหม่ซ้ำกับ set เดิมในชิ้นเดียวกัน; `tekla_copy_objects` คืนคู่ต้นฉบับ / สำเนา พร้อม rebar set ที่ติดไป
   - `tekla_batch_execute` `clash_check_after: true`: ตรวจ clash ของที่สร้างกับชิ้นงานรอบ ๆ (`tekla_clash_check` `with_neighbour_parts`) Tekla ตรวจเฉพาะของที่เลือกด้วยกันเอง และเพิ่มเหล็กเสริมรอบ ๆ ด้วย (นับรวมในขีดจำกัด 1000 เส้น)
   - ทำไม่ได้ด้วย Open API: ตารางใน layout (ไม่มี class), export drawing โดยตรง (ใช้ Document manager แทน), ใส่ reinforcement mark (mark ที่ใส่เป็น associative note), ตั้ง size mode ของ view
+- แก้ตามรายงาน 0.4.5 (`รายงานถึงผู้พัฒนา Tekla MCP ข้อที่ควรแก้ (0.4.5)`, ทดสอบด้วย `tests\integration\report045.ps1`):
+  - `tekla_create_rebar` / `tekla_create_rebar_set_addition`: `leg_faces[].offset_type` = `from_concrete_cover` ให้ขาเหล็กตาม cover ของชิ้น (`tekla_set_rebar_set_covers`) + `additional_offset_mm` แบบเดียวกับใน Tekla; `cover_mm` ไม่บังคับ (ใช้ตรวจเท่านั้น) preview คาด cover จาก cover ของชิ้นแบบ global (ไม่มีค่า = 25 ของ Tekla) ค่าเริ่มต้นยังเป็น `from_legface_bar_edge` เหมือนเดิม
+  - cover เกิน 4–5.5 mm ที่ขาแรกและขาสุดท้ายของปลอกเปิด: สาเหตุคือการวัด cover ของโปรแกรมเอง (ปลายตรงของขาถัดไปซึ่งยื่นถึงผิวนั้นถูกนับเป็นขาของผิวนั้น จึงอ่านได้น้อยไป d/2 แล้วโปรแกรม "ชดเชย" AdditonalOffset เพิ่ม d/2) แก้แล้ว: วัดเฉพาะช่วงเหล็กที่ขนานกับผิว ขาทุกขาอยู่ที่ cover ที่ขอทั้งก่อนและหลังใส่ขอ 135° และเหล็กหลักที่ cover + d ไม่ชนปลอก
+  - `tekla_create_rebar_end_detail`: วัด cover ของทุกขาก่อนและหลังใส่ขอ (`leg_cover_check`) ถ้ามีขาเลื่อน (หลังแก้การวัดยังไม่พบ) จะถูกตั้งกลับให้ได้ cover เดิม เมื่อ `bars_affected` เป็น `all_bars`
+  - `tekla_get_rebar_details` รับ `guids` (1-100) คืน `items` + `not_found`; `father_part_guid` ของ set ที่สร้างจาก UI อ่านจากเหล็กลูก
+  - `tekla_find_objects`: แถว rebar / rebar set มี `father_guid` และ `bounding_box_mm`; `father_part_guids` คืนเฉพาะเหล็กของชิ้นที่ระบุ (ค่าเริ่มต้น types `rebar_set`)
+  - `tekla_clash_check`: `same_father` ต่อคู่, `summary.by_pair` นับตามชนิด/class/ชื่อของสองฝั่ง, `summary_only`, `auto_split` แบ่งรอบละไม่เกิน 1000 เส้น (ชิ้นที่ชนกันอยู่รอบเดียวกันถ้าใส่ได้ คู่ที่แยกรอบอยู่ใน `auto_split.pairs_not_checked_together`) หยุดเมื่อถึงเวลาที่กำหนด
 
 ## Build จาก source
 

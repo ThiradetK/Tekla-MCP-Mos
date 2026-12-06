@@ -253,7 +253,9 @@ namespace TeklaMcp.Core
         private static double Sq(double v) => v * v;
 
         /// <summary>
-        /// Cover of bars to a leg face: smallest distance from any bar centre-line point to the face plane, minus that bar's radius.
+        /// Cover of bars to a leg face: smallest distance from a bar centre line to the face plane, minus that bar's radius.
+        /// Only segments parallel to the face (the legs) count; bars without such a segment fall back to all their points. The straight tip of the
+        /// next leg of an open stirrup ends near this face and is not this face's leg (report 0.4.5 item 2: it read 4 mm low and the cover was over-corrected).
         /// shortcut: uses the infinite face plane, which is right for convex sections; upgrade to a polygon-projection test for re-entrant shapes.
         /// </summary>
         public static double? Cover(IList<double[]> face, IEnumerable<(IList<double[]> pts, double diameter)> bars)
@@ -262,11 +264,17 @@ namespace TeklaMcp.Core
             if (n == null) return null;
             double? best = null;
             foreach (var (pts, d) in bars)
-                foreach (var p in pts)
+            {
+                double? legs = null, all = null;
+                for (int i = 0; i < pts.Count; i++)
                 {
-                    double c = PlaneDistance(p, face[0], n) - d / 2;
-                    if (best == null || c < best) best = c;
+                    double c = PlaneDistance(pts[i], face[0], n) - d / 2;
+                    if (all == null || c < all) all = c;
+                    if (i + 1 < pts.Count && Math.Abs(PlaneDistance(pts[i + 1], face[0], n) - d / 2 - c) < 0.05 && (legs == null || c < legs)) legs = c;
                 }
+                var bar = legs ?? all;
+                if (bar != null && (best == null || bar < best)) best = bar;
+            }
             return best;
         }
     }

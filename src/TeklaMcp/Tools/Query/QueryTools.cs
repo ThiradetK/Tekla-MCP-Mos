@@ -23,17 +23,23 @@ namespace TeklaMcp.Tools.Query
             yield return new WorkerTool(w, "tekla_find_objects", "Find model objects",
                 "Find objects in the open Tekla model by type, profile, material, name, class, phase, user attribute, bounding box or current selection. " +
                 "Returns a page of brief rows (guid, id, type, name, profile, material, class, phase, positions) plus the total match count. " +
-                "Set include_quantities for weight_kg, length_mm, area_mm2, volume_mm3 per object (slower)." + Global,
+                "Set include_quantities for weight_kg, length_mm, area_mm2, volume_mm3 per object (slower). Rebar and rebar set rows have father_guid (the part they are in) and bounding_box_mm." + Global,
                 S.Object(ObjectFilter.Merge(ObjectFilter.Properties(), ObjectFilter.Merge(Paging(500), new JObject
                 {
-                    ["include_quantities"] = S.Boolean("Add weight_kg, length_mm, area_mm2, volume_mm3 (and number_of_bars for rebar).")
+                    ["include_quantities"] = S.Boolean("Add weight_kg, length_mm, area_mm2, volume_mm3 (and number_of_bars for rebar)."),
+                    ["father_part_guids"] = S.Array(S.String("GUID"), "Only the rebar of these parts (1-100): their bars and the rebar sets of those bars; types default [\"rebar_set\"]; add \"rebar\" for the bars. Not with selection or bbox.")
                 }))),
                 "query",
-                a => ObjectFilter.Merge(ObjectFilter.ToWorker(a), new JObject
+                a =>
                 {
-                    ["offset"] = (int?)a["offset"] ?? 0, ["limit"] = (int?)a["limit"] ?? 50,
-                    ["include_quantities"] = (bool?)a["include_quantities"] ?? false
-                }),
+                    var r = ObjectFilter.Merge(ObjectFilter.ToWorker(a), new JObject
+                    {
+                        ["offset"] = (int?)a["offset"] ?? 0, ["limit"] = (int?)a["limit"] ?? 50,
+                        ["include_quantities"] = (bool?)a["include_quantities"] ?? false
+                    });
+                    if (a["father_part_guids"] != null) { Count(a["father_part_guids"], 1, 100, "father_part_guids"); r["father_part_guids"] = a["father_part_guids"].DeepClone(); }
+                    return r;
+                },
                 r => "Found " + r["total"] + " object(s); returned " + ((JArray)r["items"]).Count + " from offset " + r["offset"] + ".");
 
             yield return new WorkerTool(w, "tekla_get_objects", "Get object details",
@@ -104,15 +110,23 @@ namespace TeklaMcp.Tools.Query
             yield return new WorkerTool(w, "tekla_get_rebar_details", "Get rebar details",
                 "Details of a rebar set (properties, leg faces with measured cover, guidelines and spacing, modifiers, additions, totals of the generated bars), " +
                 "a rebar modifier, a rebar set addition, or a single rebar / rebar group (quantities, owning set, bar geometry). " +
-                "Set include_bar_geometry for bar polylines (paged by bar_limit)." + Global,
+                "Set include_bar_geometry for bar polylines (paged by bar_limit). Give guid (one object) or guids (1-100: items + not_found; an object of another type gets an error row)." + Global,
                 S.Object(new JObject
                 {
                     ["guid"] = S.String("GUID of a rebar set, rebar modifier, rebar set addition or rebar."),
+                    ["guids"] = S.Array(S.String("GUID"), "Several GUIDs (1-100) instead of guid."),
                     ["include_bar_geometry"] = S.Boolean("Add bar polylines (points_mm, diameter_mm) for a set. Default false."),
-                    ["bar_limit"] = S.Integer("Max bar polylines, 1-500. Default 50.", 1, 500)
-                }, "guid"),
-                "rebar_details", null,
-                r => r["type"] + " " + r["guid"] + (r["bars"] != null ? ": " + r["bars"]["number_of_bars"] + " bar(s), " + r["bars"]["weight_kg"] + " kg." : "."));
+                    ["bar_limit"] = S.Integer("Max bar polylines per object, 1-500. Default 50.", 1, 500)
+                }),
+                "rebar_details",
+                a =>
+                {
+                    if ((a["guid"] == null) == (a["guids"] == null)) throw new TeklaException("invalid_arguments", "Give guid or guids (not both).");
+                    if (a["guids"] != null) Count(a["guids"], 1, 100, "guids");
+                    return a;
+                },
+                r => r["items"] is JArray items ? "Returned " + items.Count + " rebar object(s)" + NotFound(r) + "."
+                   : r["type"] + " " + r["guid"] + (r["bars"] != null ? ": " + r["bars"]["number_of_bars"] + " bar(s), " + r["bars"]["weight_kg"] + " kg." : "."));
 
             yield return new WorkerTool(w, "tekla_check_rebar", "Check reinforcement",
                 "Check bars of parts, rebar sets or rebars against their part's solid: cover below min_cover_mm (your value), bars crossing the part surface, bars outside the part, " +

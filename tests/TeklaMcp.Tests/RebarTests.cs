@@ -34,6 +34,18 @@ namespace TeklaMcp.Tests
         }
 
         [Fact]
+        public void Cover_IgnoresTheTipOfTheNextLeg()
+        {
+            // Report 0.4.5 item 2 (Rebar-from-MCP): open stirrup without hooks, d 8, all legs at cover 30 in a 200 wide beam (y -100..100, z -500..0).
+            // The last leg (y = -66) runs down to a tip at z -474 (26 from the bottom); the bottom leg itself is at z -466 -> cover 30, not 26.
+            var open = new List<(IList<double[]>, double)>
+            {
+                (new List<double[]> { new[] { 1000.0, -74, -466 }, new[] { 1000.0, 66, -466 }, new[] { 1000.0, 66, -34 }, new[] { 1000.0, -66, -34 }, new[] { 1000.0, -66, -474 } }, 8)
+            };
+            Assert.Equal(30, RebarMath.Cover(Bottom.Select(p => new[] { p[0], p[1] * 100 / 150, p[2] }).ToList(), open).Value, 6);
+        }
+
+        [Fact]
         public void Flatness_DetectsNonPlanarFaces()
         {
             Assert.Equal(0, RebarMath.MaxOffPlane(Bottom), 6);
@@ -87,7 +99,7 @@ namespace TeklaMcp.Tests
                 Assert.Contains(n, WriteTools.BatchStepNames);
                 Assert.Contains(n, BatchTool.CreatingTools);   // {{stepN.guid}} may refer to them
             }
-            Assert.Contains("cover_mm", ((JArray)rebar.InputSchema["properties"]["leg_faces"]["items"]["required"]).Values<string>());
+            Assert.Contains("contour_mm", ((JArray)rebar.InputSchema["properties"]["leg_faces"]["items"]["required"]).Values<string>());   // cover_mm: required only for from_legface_bar_edge (report 0.4.5 item 1)
         }
     }
 }

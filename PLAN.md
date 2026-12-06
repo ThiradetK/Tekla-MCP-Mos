@@ -647,8 +647,21 @@ Flow 2 ขั้น:
 - P-02: `tekla_open_drawing show=false`; P-03: batch dims/marks บน view ใหม่ใน drawing เดิม (unit test)
 - M-02: **ตอม่อบนฐาน → Tekla วาง set ชั้นบนที่เหล็กวิ่งแนว x ไว้นอก leg face (z 361 เหนือผิว 300, hook ขึ้น)** ทั้ง outer x/x และ x/y; ไม่มีตอม่อไม่เกิด cover check ไม่เห็นเพราะระยะจากผิวยังเป็น 50 → `CreateSet` กลับ `Reversed` ของ leg face ครั้งเดียวเมื่อไม่มีจุดเหล็กอยู่ในชิ้นแม่ (เตือน), footing preview เตือนเมื่อมีชิ้นตั้งบนผิวบน
 - M-03: preview ของ set covers แสดง `rebar_sets_with_fixed_leg_faces` (offset type ไม่ใช่ from_concrete_cover; footing 4 set)
-- M-05: ปลอก 4 ด้าน SD40 10 (d 12) cover 40: Tekla วางขา 0 และ 3 ชิดผิวกว่าที่ขอ 6 mm, `FixCover` แก้เป็น offset 46 → อ่านกลับ 40 ทุกด้าน (โค้ดเดิมแก้อยู่แล้ว; ไม่รู้ว่ารายงานเห็น +5.5 จากขั้นไหน)
+- M-05 (**การวิเคราะห์นี้ผิด ดู §14 ข้อ 2: เป็นการวัดของโปรแกรมเอง**): ปลอก 4 ด้าน SD40 10 (d 12) cover 40: Tekla วางขา 0 และ 3 ชิดผิวกว่าที่ขอ 6 mm, `FixCover` แก้เป็น offset 46 → อ่านกลับ 40 ทุกด้าน (โค้ดเดิมแก้อยู่แล้ว; ไม่รู้ว่ารายงานเห็น +5.5 จากขั้นไหน)
 - M-04 (cover แยกทิศ), M-07 (COG จาก bar centre lines; **Tekla ไม่ให้ COG_X/Z ทั้ง rebar set และ SingleRebar**), M-10 (เตือน set ซ้ำ), M-12 (`copies` คู่ต้นฉบับ/สำเนา; copy ฐานได้ rebar set 4 ชุดตาม)
 - M-11: **Tekla ตรวจ clash เฉพาะของที่เลือกด้วยกัน** batch ที่ตรวจแค่คานใหม่ได้ 0 clash → `with_neighbour_parts` (ชิ้นที่ bbox แตะ, ไม่เพิ่มเหล็กของชิ้นรอบ ๆ) คาน C30 ตัดฐาน C40 → 1 clash
 - ข้อจำกัด API (หลักฐาน): D-11 ตารางใน layout ไม่มี class (S21: มีแค่ `LayoutAttributes.InternalTableLayoutId`); D-14 ไม่มี API export DWG/DXF และ PDF ของ `PrintDrawing` ไม่เขียนไฟล์ (Phase 6) → ใช้ Document manager macro; D-12 กรอบ view รวมเส้นมิติและสัญลักษณ์ section (S21) ผล layout มีกรอบให้แล้ว; D-01 mark ที่ใส่เป็น associative note (S22); size mode ของ view ไม่มีใน `ViewAttributes` (reflection 2026-12-05)
 - ยังไม่ได้ทำ/ไม่ได้ตรวจ: ผลบนจอ Tekla ของ section ที่มีความลึก (D-05), `general.cud` กับชิ้นแนวนอน, การกลับ leg face กับ set หลาย leg face, การเรียกผ่าน MCP ของ session หลัง restart, installer
+
+
+## 14. รายงาน 0.4.5 (`รายงานถึงผู้พัฒนา Tekla MCP ข้อที่ควรแก้ (0.4.5) (export).md`, 2026-12-06)
+
+ผู้ใช้สั่ง "ทำครบ 1–5" (ข้อ 6 uda แก้แล้วใน 0.4.3, ข้อ 7 MOS marks เป็นข้อจำกัดของ Open API) และ "เปิดและรันเลย แต่ไม่คุมคอม" (ทดสอบบน Rebar-from-MCP, ไม่ใช้ computer use)
+
+- 1 `leg_faces[].offset_type` = `from_concrete_cover` + `additional_offset_mm` (`cover_mm` ไม่บังคับ); preview คาด cover จาก `__CovThick*` แบบ global (ไม่มีค่า = 25)
+- 2 สาเหตุ cover เกิน 4–5.5 mm: **`RebarMath.Cover` เอาจุดที่ใกล้ผิวที่สุดของเหล็กทุกจุด** ปลอกเปิดที่ยังไม่มีขอ: ปลายตรงของขาถัดไปยื่นถึงผิวนั้น (ห่าง 26 เมื่อขาอยู่ที่ 30, d 8) จึงอ่านได้น้อยไป d/2 และ FixCover เพิ่ม AdditonalOffset เป็น 34 (ตำแหน่งจริงตาม `GetRebarGeometries(true)` และ clash check คือ 34) แก้: วัดเฉพาะช่วงที่ขนานกับผิว (เหล็กที่ไม่มีช่วงขนานใช้ทุกจุดเหมือนเดิม) หลังแก้ ขอ 135° ไม่ทำให้ขาเลื่อน และเหล็กหลัก SD40 16 ที่ cover 30 + d ไม่ชนปลอก (ก่อนแก้ชน 1) `KeepLegCovers` (`leg_cover_check`) เก็บไว้เป็นการตรวจ คำเตือน "until hooks are added" ถูกลบ
+- 3 `tekla_get_rebar_details` รับ `guids` (items + not_found)
+- 4 `tekla_find_objects` `father_part_guids`, `father_guid` ของ rebar set มาจากเหล็กลูกเมื่อ FatherPart ว่าง, `bounding_box_mm`
+- 5 `tekla_clash_check` `summary` (`by_pair`, `same_father`), `summary_only`, `auto_split` (`Core/ClashRounds.cs`; หลายรอบทดสอบแค่ unit test เพราะโมเดลมีเหล็กไม่ถึง 1000)
+
+ผล (2026-12-06, dev build): 255 unit tests + smoke ผ่าน; `report045.ps1` ผ่าน 2 รอบติด, `phase18.ps1 -Apply`, `phase19.ps1 -Apply`, `phase19-extra.ps1`, `report-fixes2.ps1` ผ่าน (ของทดสอบลบหมด) ยังไม่ commit ไม่อยู่ใน installer

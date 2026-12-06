@@ -48,7 +48,8 @@ namespace TeklaMcp.Tools.Validation
                 "Run Tekla's clash check between the given objects (guids, or a filter; default: all parts). include_rebar / include_bolts add the rebar and bolts of those parts " +
                 "(rebar set bars are reported as their rebar set; more than " + TeklaText.MaxClashBars + " bars in one call, counting all bars of each set, are refused, because Tekla can stop responding for minutes). NOT reported by Tekla: overlapping parts that are both cast-in-place with the same material " +
                 "(seen with pour management on; use tekla_validate_model overlaps), and rebar that enters a concrete part other than its own. So 0 clashes does not prove that nothing overlaps. " +
-                "Returns each clash with type (clash, cutthrough, isinside, exactmatch, mindistance, ...) and both objects (no clash size: the API does not provide it). " +
+                "Returns each clash with type (clash, cutthrough, isinside, exactmatch, mindistance, ...), both objects and same_father (both in one part; no clash size: the API does not provide it), " +
+                "and summary.by_pair: clash counts per pair of object type/class/name (e.g. main bars x stirrups of the same part). " +
                 "min_distance_mm > 0 also reports objects closer than that distance. Tekla checks the objects selected in the model view, " +
                 "so the selection is replaced during the run and restored afterwards. The model is not changed. The run is stopped after " + wait +
                 " s (settings.json teklaTimeoutSeconds - 5); then results are partial.",
@@ -59,7 +60,10 @@ namespace TeklaMcp.Tools.Validation
                     ["include_bolts"] = S.Boolean("Also check the bolts of the parts. Default false."),
                     ["with_father_parts"] = S.Boolean("Also check the parts the given rebar is in (with include_rebar: all their rebar too); objects that are not parts, rebar or bolts (e.g. rebar modifiers) are left out. Default false."),
                     ["with_neighbour_parts"] = S.Boolean("Also check the parts whose bounding box touches a checked part (Tekla checks only the selected objects against each other). With include_rebar, the rebar whose box touches a checked part is added too and counts against the bar limit; bolts are not added. Default false."),
-                    ["min_distance_mm"] = S.Number("Minimum clearance in mm; 0 = report only real clashes. Default 0.", 0)
+                    ["min_distance_mm"] = S.Number("Minimum clearance in mm; 0 = report only real clashes. Default 0.", 0),
+                    ["auto_split"] = S.Boolean("Above " + TeklaText.MaxClashBars + " bars, check in rounds of at most " + TeklaText.MaxClashBars + " bars instead of refusing: one part with its rebar and bolts per unit, touching parts in the same round where they fit; " +
+                                               "auto_split.pairs_not_checked_together lists touching parts that landed in different rounds. Rounds stop at the time limit (finished false). Not with with_neighbour_parts. Default false."),
+                    ["summary_only"] = S.Boolean("Return only the counts and summary (by_pair), without items. Default false.")
                 }))),
                 "clash",
                 a =>
@@ -69,12 +73,13 @@ namespace TeklaMcp.Tools.Validation
                         ["offset"] = (int?)a["offset"] ?? 0, ["limit"] = (int?)a["limit"] ?? 100,
                         ["min_distance_mm"] = (double?)a["min_distance_mm"] ?? 0, ["wait_seconds"] = wait,
                         ["include_rebar"] = (bool?)a["include_rebar"] ?? false, ["include_bolts"] = (bool?)a["include_bolts"] ?? false,
-                        ["with_father_parts"] = (bool?)a["with_father_parts"] ?? false, ["with_neighbour_parts"] = (bool?)a["with_neighbour_parts"] ?? false
+                        ["with_father_parts"] = (bool?)a["with_father_parts"] ?? false, ["with_neighbour_parts"] = (bool?)a["with_neighbour_parts"] ?? false,
+                        ["auto_split"] = (bool?)a["auto_split"] ?? false, ["summary_only"] = (bool?)a["summary_only"] ?? false
                     });
                     if (a["guids"] != null) r["guids"] = a["guids"].DeepClone();
                     return r;
                 },
-                r => "Clash check of " + r["checked_objects"] + " object(s): " + r["clash_count"] + " clash(es)" +
+                r => "Clash check of " + r["checked_objects"] + " object(s)" + (r["auto_split"] != null ? " in " + r["auto_split"]["rounds_run"] + " of " + r["auto_split"]["rounds"] + " round(s)" : "") + ": " + r["clash_count"] + " clash(es)" +
                      ((bool)r["finished"] ? "." : " (STOPPED: time limit, results partial).") + " Some overlaps are never reported by Tekla (see not_reported_by_tekla).");
         }
 
