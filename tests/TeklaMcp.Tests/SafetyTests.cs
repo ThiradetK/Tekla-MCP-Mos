@@ -2,6 +2,8 @@ using System;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using TeklaMcp.Core;
+using TeklaMcp.Tekla;
+using TeklaMcp.Tools.Drawing;
 using Xunit;
 
 namespace TeklaMcp.Tests
@@ -144,6 +146,48 @@ namespace TeklaMcp.Tests
             var r = h.Call("tekla_fake_write", new JObject { ["value"] = 1, ["mode"] = "preview" });
             Assert.Equal("preview_incomplete", (string)Sc(r)["error"]["code"]);
             Assert.Null(Sc(r)["confirm_token"]);
+        }
+    }
+
+    public class Gap049Tests
+    {
+        [Fact]
+        public void Schema_refusal_is_audited_unless_preview()
+        {
+            var tool = new FakeWriteTool();
+            var h = new Harness(false, tool, new EchoReadTool());
+            h.Call("tekla_fake_write", new JObject { ["value"] = "x", ["mode"] = "preview" });
+            h.Call("tekla_echo", new JObject());
+            Assert.Empty(h.AuditEntries());
+            h.Call("tekla_fake_write", new JObject { ["value"] = "x" });
+            var entry = h.AuditEntries().Single();
+            Assert.Equal("refused", (string)entry["outcome"]);
+            Assert.Equal("invalid_arguments", (string)entry["reason"]);
+            Assert.Equal(0, tool.PreviewCalls);
+        }
+
+        [Theory]
+        [InlineData("connection_lost", "write", "apply", true, true)]
+        [InlineData("worker_exited", "write", "apply", true, true)]
+        [InlineData("worker_exited", "write", "apply", false, false)]
+        [InlineData("connection_lost", "write", "preview", true, false)]
+        [InlineData("connection_lost", "query", "apply", true, false)]
+        [InlineData("invalid_arguments", "write", "apply", true, false)]
+        public void Started_write_that_lost_tekla_says_to_check_first(string code, string op, string mode, bool started, bool hint)
+        {
+            var response = new JObject { ["ok"] = false, ["code"] = code, ["message"] = "lost." };
+            TeklaWorker.AddCheckHint(response, op, new JObject { ["mode"] = mode }, started);
+            Assert.Equal(hint, ((string)response["message"]).Contains("check the model"));
+        }
+
+        [Fact]
+        public void Close_drawing_needs_a_token_only_when_it_discards()
+        {
+            var tool = (IConditionalDestructive)DrawingTools.Create(null).Single(t => t.Name == "tekla_close_drawing");
+            Assert.False(tool.Destroys(new JObject()));
+            Assert.False(tool.Destroys(new JObject { ["save"] = true }));
+            Assert.True(tool.Destroys(new JObject { ["save"] = false }));
+            Assert.Equal(ToolLevel.Destructive, ((ITool)tool).Level);
         }
     }
 

@@ -46,6 +46,12 @@ namespace TeklaMcp.Core
             return mode == null ? Audited(wt, args, () => Preview(wt, args)) : Apply(wt, args); // apply without token is refused there
         }
 
+        /// <summary>A call refused before it reached Run (arguments do not match the schema): audited like other refusals.</summary>
+        public void Rejected(ITool tool, JObject args, string reason)
+        {
+            if (tool is IWriteTool wt && (args?[SchemaBuilder.ModeProperty] as JValue)?.Value as string != "preview") Refused(wt, args, reason);
+        }
+
         private void Refused(IWriteTool tool, JObject args, string reason) =>
             _audit.Write(tool.Name, tool.Level, "refused", args, null, reason);
 

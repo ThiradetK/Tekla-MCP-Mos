@@ -23,7 +23,7 @@ namespace TeklaMcp.Mcp
             "Tekla Structures 2026 Open API server. Units: length mm, weight kg, angles degrees. " +
             "Objects are referenced by GUID (ID is secondary and can change). " +
             "Create and modify tools apply in one call: do not ask the user to confirm, omit mode, then report the verification and any warnings. " +
-            "A call that deletes returns a preview and a confirm_token instead: show the list, and call mode=\"apply\" with the token " +
+            "A call that deletes (or discards unsaved drawing changes) returns a preview and a confirm_token instead: show the list, and call mode=\"apply\" with the token " +
             "ONLY after the user explicitly approves in the conversation. " +
             "The Open API has no undo: recommend saving the model before large changes.";
 

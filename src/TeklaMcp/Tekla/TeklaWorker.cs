@@ -98,10 +98,23 @@ namespace TeklaMcp.Tekla
                 // A started call stays in Pending until the worker answers, so IsBusy knows about it.
                 string message = "Tekla did not respond within " + (int)timeout.TotalSeconds + " s. Tekla may be busy or showing a dialog.";
                 if (op == "write" && (string)args?["mode"] == "apply")
-                    message += " The change was started and Tekla may still apply it: check the model (or drawing) before calling again, because a retry can create duplicates.";
+                    message += CheckBeforeRetry;
                 throw new TeklaException("tekla_timeout", message);
             }
-            return call.Result.Task.Result;
+            var response = call.Result.Task.Result;
+            AddCheckHint(response, op, args, call.Started);
+            return response;
+        }
+
+        private const string CheckBeforeRetry =
+            " The change was started and Tekla may still apply it: check the model (or drawing) before calling again, because a retry can create duplicates.";
+
+        /// <summary>A started write that lost Tekla or its worker may be partly applied: tell the caller to look first.</summary>
+        internal static void AddCheckHint(JObject response, string op, JObject args, bool started)
+        {
+            string code = (string)response["code"];
+            if (started && op == "write" && (string)args?["mode"] == "apply" && (code == "connection_lost" || code == "worker_exited"))
+                response["message"] = (string)response["message"] + CheckBeforeRetry;
         }
 
         private void Restart()

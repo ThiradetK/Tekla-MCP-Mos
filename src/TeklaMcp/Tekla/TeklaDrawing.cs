@@ -379,6 +379,9 @@ namespace TeklaMcp.Tekla
             var active = Active(dh) ?? throw Invalid("No drawing is open.");
             bool save = (bool?)p["save"] ?? true;
             var preview = Preview("Close the open drawing " + Id(active) + (save ? " and save it." : " WITHOUT saving (unsaved changes are lost)."), new JObject { ["save"] = save, ["drawing"] = Row(active, active) });
+            // The gate refuses a destructive preview without "objects".
+            // shortcut: the token covers the arguments, not the drawing; pass the drawing_id if users switch drawings between preview and apply.
+            preview["objects"] = new JArray(Row(active, active));
             if (!apply) return preview;
             string id = Id(active);
             var mism = new JArray();

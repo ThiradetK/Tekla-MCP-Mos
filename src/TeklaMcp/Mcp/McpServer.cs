@@ -188,12 +188,18 @@ namespace TeklaMcp.Mcp
 
             JToken rawArgs = p["arguments"];
             if (rawArgs != null && rawArgs.Type != JTokenType.Null && rawArgs.Type != JTokenType.Object)
+            {
+                _gate.Rejected(tool, null, "invalid_arguments");
                 return ToMcp(ToolResult.Fail("invalid_arguments", "arguments must be an object"));
+            }
             var args = rawArgs as JObject ?? new JObject();
 
             var errors = SchemaValidator.Validate(args, tool.InputSchema);
             if (errors.Count > 0)
+            {
+                _gate.Rejected(tool, args, "invalid_arguments");
                 return ToMcp(ToolResult.Fail("invalid_arguments", string.Join("; ", errors)));
+            }
 
             ToolResult result;
             var sw = System.Diagnostics.Stopwatch.StartNew();

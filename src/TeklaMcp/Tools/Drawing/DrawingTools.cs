@@ -278,8 +278,9 @@ namespace TeklaMcp.Tools.Drawing
                 new[] { "drawing_id", "text", "point_mm" }, "drawing_add_text");
 
             yield return new WorkerWriteTool(w, "tekla_close_drawing", "Close drawing",
-                "Close the drawing editor. save=true (default) saves the open drawing; save=false discards its unsaved changes.", ToolLevel.Write,
-                new JObject { ["save"] = S.Boolean("Save before closing. Default true.") }, new string[0], "drawing_close");
+                "Close the drawing editor. save=true (default) saves the open drawing; save=false discards its unsaved changes, which counts as deleting them.", ToolLevel.Destructive,
+                new JObject { ["save"] = S.Boolean("Save before closing. Default true.") }, new string[0], "drawing_close",
+                destroys: a => (bool?)a["save"] == false);
 
             yield return new WorkerWriteTool(w, "tekla_delete_drawings", "Delete drawings",
                 "Delete drawings (max " + TeklaDrawing.MaxDrawings + "). An open drawing cannot be deleted.", ToolLevel.Destructive,
