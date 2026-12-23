@@ -26,13 +26,38 @@ namespace TeklaMcp.Tests
         [Fact]
         public void Apply_WithoutToken_IsRefusedAndAudited()
         {
-            var tool = new FakeWriteTool();
+            var tool = new FakeWriteTool(ToolLevel.Destructive);
             var h = new Harness(false, tool);
             var r = h.Call("tekla_fake_write", new JObject { ["value"] = 10, ["mode"] = "apply" });
             Assert.True((bool)r["result"]["isError"]);
             Assert.Equal("confirm_token_missing", (string)Sc(r)["error"]["code"]);
             Assert.Equal(0, tool.ApplyCalls);
             Assert.Equal("refused", (string)h.AuditEntries().Single()["outcome"]);
+        }
+
+        [Fact]
+        public void Write_WithoutMode_PreviewsAndAppliesInOneCall()
+        {
+            var tool = new FakeWriteTool();
+            var h = new Harness(false, tool);
+            var r = h.Call("tekla_fake_write", new JObject { ["value"] = 10 });
+            Assert.False((bool)r["result"]["isError"]);
+            Assert.Equal(1, tool.PreviewCalls);
+            Assert.Equal(1, tool.ApplyCalls);
+            Assert.Equal("applied", (string)h.AuditEntries().Single()["outcome"]);
+        }
+
+        [Theory]
+        [InlineData(true, false)]
+        [InlineData(false, true)]
+        public void NeedsConfirm_WithoutMode_OnlyPreviews(bool destructive, bool confirmWrites)
+        {
+            var tool = new FakeWriteTool(destructive ? ToolLevel.Destructive : ToolLevel.Write);
+            var h = new Harness(false, tool);
+            h.Settings.ConfirmWrites = confirmWrites;
+            var r = h.Call("tekla_fake_write", new JObject { ["value"] = 10 });
+            Assert.StartsWith("ct_", (string)Sc(r)["confirm_token"]);
+            Assert.Equal(0, tool.ApplyCalls);
         }
 
         [Fact]
@@ -75,14 +100,6 @@ namespace TeklaMcp.Tests
             Assert.Equal("read_only", (string)Sc(h.Call("tekla_fake_write", new JObject { ["value"] = 1, ["mode"] = "preview" }))["error"]["code"]);
             Assert.Equal("read_only", (string)Sc(h.Call("tekla_fake_write", new JObject { ["value"] = 1, ["mode"] = "apply", ["confirm_token"] = "ct_x" }, 2))["error"]["code"]);
             Assert.Equal(0, tool.PreviewCalls + tool.ApplyCalls);
-        }
-
-        [Fact]
-        public void MissingMode_IsInvalidArguments()
-        {
-            var h = new Harness(false, new FakeWriteTool());
-            var r = h.Call("tekla_fake_write", new JObject { ["value"] = 1 });
-            Assert.Equal("invalid_arguments", (string)Sc(r)["error"]["code"]);
         }
 
         [Fact]

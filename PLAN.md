@@ -88,6 +88,8 @@ Dependencies (ยืนยันตอน Phase 0):
 | WRITE | create, modify, move | ต้องผ่าน 2 ขั้น |
 | DESTRUCTIVE | delete, overwrite file | 2 ขั้น + แสดงรายการ object ครบ |
 
+**2026-12-23 (ผู้ใช้สั่ง "ไม่ต้องขอคำยืนยัน ถ้ามีก็ขอให้น้อยที่สุด"):** WRITE ทำในการเรียกครั้งเดียว (preview ภายใน → apply); ใช้ 2 ขั้นเฉพาะการลบ หรือเมื่อ `confirmWrites: true`
+
 Flow 2 ขั้น:
 1. เรียก tool ด้วย `mode: "preview"` → server ตรวจ input, ตรวจ profile/material ใน catalog, คำนวณผล → คืน **รายการสิ่งที่จะเปลี่ยน + `confirm_token`** (หมดอายุ 10 นาที, ผูกกับ input ชุดนั้น)
 2. Claude แสดงให้ผู้ใช้ดู → ผู้ใช้อนุญาต → เรียกซ้ำด้วย `mode: "apply"` + token

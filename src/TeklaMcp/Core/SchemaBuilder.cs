@@ -53,10 +53,9 @@ namespace TeklaMcp.Core
         public static JObject ForWrite(JObject properties, params string[] required)
         {
             var props = (JObject)(properties ?? new JObject()).DeepClone();
-            props[ModeProperty] = String("\"preview\" returns the planned changes and a confirm_token without changing the model. \"apply\" makes the changes; requires the confirm_token from a preview with identical arguments.", new[] { "preview", "apply" });
-            props[TokenProperty] = String("Token from the preview response. Required when mode is \"apply\". Single use; expires.");
-            var req = new List<string>(required ?? new string[0]) { ModeProperty };
-            return Object(props, req.ToArray());
+            props[ModeProperty] = String("Usually omit: the change is applied at once. A call that deletes returns a preview and a confirm_token instead; after the user approves, send mode=\"apply\" with that token. \"preview\" = dry run, nothing changes.", new[] { "preview", "apply" });
+            props[TokenProperty] = String("Token from the preview response; only needed to apply a delete. Single use; expires.");
+            return Object(props, required);
         }
     }
 }

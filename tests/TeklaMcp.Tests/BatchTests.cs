@@ -157,20 +157,22 @@ namespace TeklaMcp.Tests
         }
 
         [Fact]
-        public void Gate_BatchNeedsTokenAndAuditsOnce()
+        public void Gate_BatchWithoutDelete_AppliesInOneCall_AndAuditsOnce()
         {
             var (b, _, _) = Make();
             var h = new Harness(false, b);
             var args = Steps(("tekla_create_beam", new JObject()), ("tekla_modify_objects", new JObject { ["guid"] = "{{step1.guid}}" }));
-            args["mode"] = "apply";
-            var refused = h.Call("tekla_batch_execute", args);
-            Assert.True((bool)refused["result"]["isError"]);
-            args["mode"] = "preview";
-            var pv = h.Call("tekla_batch_execute", args, 2);
-            args["mode"] = "apply"; args["confirm_token"] = (string)pv["result"]["structuredContent"]["confirm_token"];
-            var ap = h.Call("tekla_batch_execute", args, 3);
+            var ap = h.Call("tekla_batch_execute", args);
             Assert.False((bool)ap["result"]["isError"]);
-            Assert.Contains(h.AuditEntries(), e => (string)e["tool"] == "tekla_batch_execute" && (string)e["outcome"] == "applied");
+            Assert.Equal("applied", (string)h.AuditEntries().Single()["outcome"]);
+        }
+
+        [Fact]
+        public void Batch_NeedsConfirmOnlyWithADeleteStep()
+        {
+            var (b, _, _) = Make();
+            Assert.False(b.Destroys(Steps(("tekla_create_beam", new JObject()))));
+            Assert.True(b.Destroys(Steps(("tekla_create_beam", new JObject()), ("tekla_delete_objects", new JObject { ["guid"] = "{{step1.guid}}" }))));
         }
 
         [Fact]

@@ -49,7 +49,7 @@ if ($st.structuredContent.model.path -ne $ExpectModelPath) { "ABORT: open model 
 "MODE: " + $(if ($Apply) { 'APPLY (model will change, test objects are deleted at the end)' } else { 'PREVIEW ONLY' })
 
 "--- safety checks"
-$neg = Rpc 'tools/call' @{ name = 'tekla_create_beam'; arguments = @{ mode = 'apply'; start_mm = @(100000, 0, 0); end_mm = @(106000, 0, 0); profile = 'WF400X200X8X13'; material = 'SS400' } }
+$neg = Rpc 'tools/call' @{ name = 'tekla_delete_objects'; arguments = @{ mode = 'apply'; guids = @('00000000-0000-0000-0000-000000000001') } }
 if ($neg.result.structuredContent.error.code -ne 'confirm_token_missing') { $fail.Add('apply without token was not refused') } else { '  apply without token -> refused' }
 $pv = Tool 'tekla_create_beam' @{ mode = 'preview'; start_mm = @(100000, 0, 0); end_mm = @(106000, 0, 0); profile = 'WF400X200X8X13'; material = 'SS400' }
 $chg = Rpc 'tools/call' @{ name = 'tekla_create_beam'; arguments = @{ mode = 'apply'; confirm_token = $pv.structuredContent.confirm_token; start_mm = @(100000, 0, 0); end_mm = @(107000, 0, 0); profile = 'WF400X200X8X13'; material = 'SS400' } }

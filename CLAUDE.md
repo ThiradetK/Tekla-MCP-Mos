@@ -138,9 +138,9 @@ MCP server (`TeklaMcp.exe`) that connects Claude Desktop and Claude Code to Tekl
 ## Tekla model safety (mandatory)
 
 - Test only on a **copy** of the model. Never open or modify the original.
-- Every create/modify/delete tool uses two steps: `mode: "preview"` returns changes + `confirm_token`; `mode: "apply"` requires that token.
+- Product behaviour (user decision 2026-12-23): create/modify tools apply in one call; only calls that delete use two steps (`mode: "preview"` returns changes + `confirm_token`; `mode: "apply"` requires that token). `confirmWrites: true` in settings.json makes every write two-step.
 - After apply: `CommitChanges()`, read the objects back from the model, compare with the request, report the result.
-- Never call apply on the user's behalf without explicit permission in the conversation.
+- While developing: never change a Tekla model (one-call writes or apply) without explicit permission in the conversation.
 - Delete requires the full object list in the preview.
 - Write an audit log entry for every write.
 - The Open API has no undo. Recommend saving the model before large changes.

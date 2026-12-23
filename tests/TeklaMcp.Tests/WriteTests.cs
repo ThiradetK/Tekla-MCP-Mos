@@ -28,7 +28,7 @@ namespace TeklaMcp.Tests
             Assert.Equal(expected, TeklaText.NormalizeProfile(input, Library, Prefixes));
 
         [Fact]
-        public void WriteTools_AreTwoStepAndNamed()
+        public void WriteTools_ConfirmOnlyDeletes_AndNamed()
         {
             var tools = WriteTools.Create(null).ToList();
             Assert.Equal(31, tools.Count);
@@ -36,9 +36,9 @@ namespace TeklaMcp.Tests
             {
                 Assert.StartsWith("tekla_", t.Name);
                 Assert.NotEqual(ToolLevel.Read, t.Level);
-                Assert.Contains("mode", ((JArray)t.InputSchema["required"]).Values<string>());
+                Assert.DoesNotContain("mode", (t.InputSchema["required"] as JArray ?? new JArray()).Values<string>());
                 Assert.NotNull(t.InputSchema["properties"]["confirm_token"]);
-                Assert.Contains("explicitly approves", t.Description);
+                Assert.Contains(t.Level == ToolLevel.Destructive ? "explicitly approves" : "one call", t.Description);
             });
             Assert.Equal(ToolLevel.Destructive, tools.Single(t => t.Name == "tekla_delete_objects").Level);
             var reg = new ToolRegistry();

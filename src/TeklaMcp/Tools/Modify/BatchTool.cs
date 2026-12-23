@@ -15,7 +15,7 @@ namespace TeklaMcp.Tools.Modify
     /// step: "{{stepN.guid}}" (first affected GUID) or "{{stepN.guids[K]}}" (0-based). Such steps can only be argument-checked in
     /// the preview. Apply runs the steps in order and stops at the first error or read-back mismatch; done steps stay (no undo).
     /// </summary>
-    internal sealed class BatchTool : IWriteTool
+    internal sealed class BatchTool : IWriteTool, IConditionalDestructive
     {
         public const int MaxSteps = 100;
 
@@ -69,15 +69,18 @@ namespace TeklaMcp.Tools.Modify
         public string Description =>
             "Run up to " + MaxSteps + " write steps (model: create beam/column/plate/bolts/weld/rebar/grid, assemblies, modify, move, copy, delete; " +
             "drawings: create drawing / sequence drawing, add views, move/scale views or load view settings (not delete), dimensions, marks, modify drawing objects, arrange) " +
-            "with ONE preview and ONE confirm_token. Later steps can use what earlier steps created via \"{{stepN.guid}}\" / \"{{stepN.guids[K]}}\", \"{{stepN.drawing_id}}\" and \"{{stepN.view_key}}\" " +
+            "in ONE call (a batch with a delete step needs a preview and confirm_token). Later steps can use what earlier steps created via \"{{stepN.guid}}\" / \"{{stepN.guids[K]}}\", \"{{stepN.drawing_id}}\" and \"{{stepN.view_key}}\" " +
             "(e.g. a sequence drawing, a front view, a section from it and its dimensions in one call: give the section cut and dimension points in model coordinates; " +
             "a view key changes when its view moves, so \"{{stepN.view_key}}\" is refused after an arrange or modify view step of the same drawing; " +
             "dimensions and marks may use \"{{stepN.view_key}}\" of a view the batch adds to an EXISTING drawing, with the same drawing_id as that view step); " +
             "such steps are only argument-checked in the preview (marked deferred). Apply runs the steps in order and STOPS at the first error or " +
-            "read-back mismatch; completed steps stay (no undo). Treated as DESTRUCTIVE: the preview lists every step and every object to be deleted." +
-            WriteTools.TwoStep;
+            "read-back mismatch; completed steps stay (no undo). The preview lists every step and every object to be deleted." +
+            WriteTools.OneStep + " With a delete step it instead" + WriteTools.TwoStep;
         public ToolLevel Level => ToolLevel.Destructive;
         public JObject InputSchema { get; }
+
+        public bool Destroys(JObject args) =>
+            args["steps"] is JArray steps && steps.Any(s => (string)(s as JObject)?["tool"] == "tekla_delete_objects");
 
         // ================= preview =================
 

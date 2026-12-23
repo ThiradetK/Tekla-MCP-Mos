@@ -1,7 +1,7 @@
 # Tekla MCP Server
 
 เชื่อม **Claude Desktop** และ **Claude Code** เข้ากับ **Tekla Structures 2026** ผ่าน Tekla Open API
-ให้ Claude ค้นหา อ่านข้อมูล สรุปปริมาณ ส่งออกตาราง และสร้าง/แก้ไขชิ้นงานในโมเดลได้ โดยทุกคำสั่งที่เปลี่ยนโมเดลต้องให้ผู้ใช้อนุมัติก่อนเสมอ
+ให้ Claude ค้นหา อ่านข้อมูล สรุปปริมาณ ส่งออกตาราง และสร้าง/แก้ไขชิ้นงานในโมเดลได้ โดยการสร้างและแก้ไขทำทันที ส่วนการลบต้องให้ผู้ใช้อนุมัติก่อน
 
 - 79 tools: อ่านอย่างเดียว 30 ตัว (รวม validate, clash check, รายการ drawing, export IFC/NC/SKP/PDF/DWG/DXF/PNG, จับภาพ model view), เปลี่ยนโมเดล/drawing 49 ตัว (รวมติดตั้ง drawing template และสร้าง drawing ลำดับผูกเหล็ก) รวม `tekla_batch_execute` (รายละเอียดใน [TOOLS.md](TOOLS.md))
 - กฎความปลอดภัย: [SAFETY.md](SAFETY.md)
@@ -63,17 +63,17 @@
 - "เลือกคานทุกตัวที่เป็น WF400X200X8X13 ใน Tekla"
 - "รัน report Material List"
 
-เปลี่ยนโมเดล (Claude จะแสดง preview ก่อน แล้วรอให้คุณอนุมัติ):
+เปลี่ยนโมเดล (สร้าง / แก้ทำทันที ส่วนการลบ Claude จะแสดงรายการแล้วรอให้คุณอนุมัติ):
 - "สร้างคาน WF400X200X8X13 SS400 จาก (0,0,3000) ถึง (6000,0,3000)"
 - "เปลี่ยน class ของชิ้นที่เลือกเป็น 5"
 - "ลบชิ้นที่เลือก" → preview จะแสดงรายการทุกชิ้นที่จะถูกลบ รวม bolt/weld/rebar ที่ติดอยู่
 - "save โมเดล"
-- "ทำ drawing ลำดับผูกเหล็กของฐาน F1 พร้อม front view, รูปตัดที่ x = 6000, มิติความกว้าง และ mark เหล็กทุกชุดในรูปตัด" → Claude รวมเป็น `tekla_batch_execute` ชุดเดียว (preview + อนุมัติครั้งเดียว)
+- "ทำ drawing ลำดับผูกเหล็กของฐาน F1 พร้อม front view, รูปตัดที่ x = 6000, มิติความกว้าง และ mark เหล็กทุกชุดในรูปตัด" → Claude รวมเป็น `tekla_batch_execute` ชุดเดียว (เรียกครั้งเดียว ไม่ต้องอนุมัติ)
 - "ใส่เหล็ก U ให้ฐานรากที่เลือกทุกตัว" → `tekla_create_footing_rebar` กับ `father_part_guids` (สูงสุด 50 ฐานต่อคำสั่ง)
 
 ## การอนุมัติก่อนเปลี่ยนโมเดล
 
-ทุก tool ที่เปลี่ยนโมเดลทำงาน 2 ขั้น:
+การสร้าง / แก้ / ย้าย ทำใน 1 ครั้ง ไม่ถามยืนยัน การลบ (`tekla_delete_*`, ลบ view, batch ที่มีขั้นลบ) ทำงาน 2 ขั้น ถ้าตั้ง `confirmWrites` = `true` ทุกการเปลี่ยนแปลงทำงาน 2 ขั้น:
 1. **preview**: Claude ส่งคำขอแบบ preview → ได้รายการสิ่งที่จะเปลี่ยน + `confirm_token` โมเดลยังไม่เปลี่ยน
 2. **apply**: ทำเมื่อคุณพิมพ์อนุมัติในแชตเท่านั้น ต้องใช้ token เดิม และ argument ต้องเหมือนตอน preview ทุกตัว
 
@@ -87,6 +87,7 @@
 ```json
 {
   "readOnly": false,
+  "confirmWrites": false,
   "logLevel": "info",
   "teklaTimeoutSeconds": 60,
   "confirmTokenMinutes": 10,
@@ -98,6 +99,7 @@
 | key | ความหมาย |
 |---|---|
 | `readOnly` | `true` = ปฏิเสธทุก tool ที่เปลี่ยนโมเดล (ตั้งได้ด้วย `--readonly on` / `--readonly off`) |
+| `confirmWrites` | `true` = ทุกการเปลี่ยนแปลงต้อง preview และอนุมัติ ค่าเริ่มต้น `false` = อนุมัติเฉพาะการลบ |
 | `logLevel` | `debug` / `info` / `warning` / `error` |
 | `teklaTimeoutSeconds` | เวลาสูงสุดต่อ 1 คำสั่ง Tekla (วินาที) โมเดลใหญ่อาจต้องเพิ่ม |
 | `confirmTokenMinutes` | อายุของ `confirm_token` (นาที) |
@@ -185,7 +187,7 @@ Settings → Apps → Installed apps → **Tekla MCP Server** → Uninstall
   - license Educational ใส่ลายน้ำใน PDF
   - `format: "png"` ส่งออก PDF แล้วแปลงทุกหน้าเป็น PNG ด้วยตัวแปลง PDF ของ Windows (`image_width_px` ค่าเริ่มต้น 2000) และส่งภาพกลับให้ Claude ดูได้ไม่เกิน 5 ภาพ (`include_images: false` ถ้าไม่ต้องการ) PDF ยังเก็บไว้
 - `tekla_capture_model_view` จับภาพ view ของโมเดลที่เปิดอยู่บนจอ (มุมมองและ zoom ตามที่ผู้ใช้ตั้งไว้) แล้วส่งภาพกลับให้ Claude ไม่มี Open API จึงใช้การจับภาพหน้าต่างของ Windows; หน้าต่าง Tekla ต้องไม่ถูกย่อ ไม่แก้อะไรใน Tekla; `folder_name` บันทึก PNG ลงโฟลเดอร์ใหม่ด้วย
-- `tekla_batch_execute`: รวมคำสั่งแก้โมเดลได้ถึง 100 ขั้นใน preview + อนุมัติครั้งเดียว ขั้นหลังอ้าง object ที่ขั้นก่อนสร้างได้ด้วย `{{stepN.guid}}` หรือ `{{stepN.guids[K]}}` (ขั้นที่อ้างจะถูกตรวจแค่ argument ตอน preview และตรวจเต็มตอน apply) ถ้าขั้นใดล้มตอน apply จะหยุดทันที ขั้นที่ทำไปแล้วไม่ถูก undo
+- `tekla_batch_execute`: รวมคำสั่งแก้โมเดลได้ถึง 100 ขั้นในการเรียกครั้งเดียว (มีขั้นลบจึงต้องอนุมัติ 1 ครั้ง) ขั้นหลังอ้าง object ที่ขั้นก่อนสร้างได้ด้วย `{{stepN.guid}}` หรือ `{{stepN.guids[K]}}` (ขั้นที่อ้างจะถูกตรวจแค่ argument ตอน preview และตรวจเต็มตอน apply) ถ้าขั้นใดล้มตอน apply จะหยุดทันที ขั้นที่ทำไปแล้วไม่ถูก undo
   - preview แบบสั้นเป็นค่าเริ่มต้น: นับของที่จะสร้างตาม tool / ชนิด / ชื่อ และยังแสดงทุกชิ้นที่จะถูกลบ (รวมของที่ติดอยู่) ใส่ `detail: true` ถ้าต้องการ preview เต็มของทุกขั้น (ค่า `detail` ตอน apply ต้องเหมือนตอน preview)
   - ขั้นแก้ drawing ใส่ใน batch ได้: สร้าง drawing / sequence drawing, สร้างและแก้ view (ลบ view ไม่ได้), มิติ, mark, แก้ object ใน drawing, จัด view (ลบ drawing และลบ object ใน drawing ใส่ไม่ได้) ขั้นหลังอ้าง `{{stepN.drawing_id}}` และ `{{stepN.view_key}}` ได้
 - Rebar set (`tekla_create_rebar` kind=set) ตรวจหลัง apply จากรูปเหล็กจริงเทียบกับ solid ของชิ้นแม่: cover แบบมีเครื่องหมาย (ด้านข้างและขาขอ = ระยะ − รัศมีเหล็ก, ปลายเหล็กตรง = ระยะปลายถึงผิว) ต่ำกว่า cover ที่สั่ง หรือมีจุดอยู่นอกทุกชิ้น → `verification.ok` = false (`geometry_check` บอกจุดและหน้าที่ต่ำสุด) `tekla_create_rebar_end_detail` ตรวจแบบเดียวกันหลัง apply

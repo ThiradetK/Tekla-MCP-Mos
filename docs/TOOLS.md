@@ -2,7 +2,7 @@
 
 Generated from the server's `tools/list` (TeklaMcp 0.4.2, 79 tools). Units: mm, kg, degrees; coordinates are global.
 
-Every WRITE / DESTRUCTIVE tool also takes `mode` (`"preview"` | `"apply"`, required) and `confirm_token` (required for apply). See [SAFETY.md](SAFETY.md).
+Every WRITE / DESTRUCTIVE tool also takes optional `mode` (`"preview"` | `"apply"`) and `confirm_token`. WRITE tools apply in one call with `mode` omitted; a call that deletes first returns a preview and needs `mode="apply"` with its `confirm_token`. See [SAFETY.md](SAFETY.md).
 
 ## Session
 

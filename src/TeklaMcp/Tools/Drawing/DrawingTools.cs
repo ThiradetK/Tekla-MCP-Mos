@@ -181,7 +181,7 @@ namespace TeklaMcp.Tools.Drawing
                         ["view_attributes"] = S.String("View settings file name (.vi) to load into the views, with view filter and object level settings. Loaded before scale. " +
                             "\"MOS_marks\" (template REBAR_sequence) = standard + reinforcement marks with MOS content: Tekla puts its own marks on every rebar object of the view; its scale is 1:20, so give scale to keep yours.") }),
                     ["delete"] = S.Boolean("true = delete the views.")
-                }, new[] { "drawing_id", "view_keys" }, "drawing_view_modify");
+                }, new[] { "drawing_id", "view_keys" }, "drawing_view_modify", destroys: a => (bool?)a["delete"] == true);
 
             yield return new WorkerWriteTool(w, "tekla_deploy_drawing_template", "Deploy drawing template",
                 "Copy a drawing template shipped with this server (e.g. REBAR_sequence: view, filter, object level, layout and table files) into the attributes and templates folders " +

@@ -6,7 +6,8 @@ Tekla Open API **ไม่มี undo** ทุกการเปลี่ยน�
 
 1. **ทดลองกับสำเนาโมเดลก่อน** อย่าทดลองกับโมเดลงานจริง
 2. **Save โมเดลก่อนเปลี่ยนแปลงจำนวนมาก** (บอก Claude ว่า "save โมเดล" หรือ save ใน Tekla) โปรแกรมเตือนเมื่อการเปลี่ยนแปลงครั้งเดียวเกิน 50 ชิ้น
-3. **อ่าน preview ก่อนอนุมัติทุกครั้ง** โดยเฉพาะรายการชิ้นที่จะถูกลบ
+3. **การสร้าง / แก้ / ย้าย ทำทันทีโดยไม่ถามยืนยัน** (ย้อนกลับไม่ได้) ส่วนการลบยังถามก่อนเสมอ อ่านรายการชิ้นที่จะถูกลบก่อนอนุมัติ
+   - อยากให้ถามทุกการเปลี่ยนแปลงแบบเดิม: ใส่ `"confirmWrites": true` ใน `settings.json` แล้ว restart Claude
 4. ถ้าต้องการให้ Claude อ่านอย่างเดียว ให้เปิด read-only: `TeklaMcp.exe --readonly on`
 
 ## ระดับของ tool
@@ -14,12 +15,16 @@ Tekla Open API **ไม่มี undo** ทุกการเปลี่ยน�
 | ระดับ | tool | เงื่อนไข |
 |---|---|---|
 | READ | 29 ตัว (รวม `tekla_open_drawing` ที่เปิด drawing editor อย่างเดียว ไม่ save และ `tekla_export_ifc` / `tekla_export_nc` / `tekla_export_skp` / `tekla_export_drawings` ที่สร้างไฟล์ในโฟลเดอร์ใหม่) เช่น `tekla_find_objects`, `tekla_quantity_summary`, `tekla_clash_check` | รันได้ทันที ไม่เปลี่ยนโมเดล (`tekla_select_objects` เปลี่ยนแค่การเลือกในหน้าจอ, `tekla_clash_check` และ `tekla_export_skp` (เมื่อต้องเพิ่มเหล็ก) เปลี่ยน selection ชั่วคราวแล้วคืนให้, `tekla_export_data` / `tekla_run_report` สร้างไฟล์ใหม่ ไม่เขียนทับ) |
-| WRITE | 40 ตัว: สร้าง (รวม polybeam, rebar set, modifier, set addition, mesh, splice, cut, fitting, edge chamfer และ component) / เอาชิ้นออกจาก assembly / แก้ / ย้าย / คัดลอก / หมุน / มิเรอร์ / assembly / project info / work plane / save / numbering / drawing (สร้าง แก้ title/UDA issue update ใส่ text ปิด สร้าง view ใส่ mark และเส้นบอกขนาด แก้ object จัดวาง view) | ต้อง preview → อนุมัติ → apply |
-| DESTRUCTIVE | `tekla_delete_objects`, `tekla_delete_drawings`, `tekla_delete_drawing_objects`, `tekla_modify_drawing_view` (ย้าย เปลี่ยน scale หรือลบ view; preview การลบแสดง object ใน view และ section/detail mark ใน view อื่นที่อาจหายไปด้วย), `tekla_batch_execute` (ทั้ง batch ใช้ token เดียว; preview แสดงทุกขั้น ขั้นที่อ้างผลขั้นก่อนแสดงเป็น deferred; apply หยุดที่ขั้นแรกที่ล้มหรืออ่านค่ากลับไม่ตรง ขั้นที่ทำแล้วไม่ undo; audit 1 รายการต่อ batch พร้อมผลทุกขั้น) | เหมือน WRITE และ preview ต้องแสดงรายการทุกชิ้นที่จะถูกลบ |
+| WRITE | 40 ตัว: สร้าง (รวม polybeam, rebar set, modifier, set addition, mesh, splice, cut, fitting, edge chamfer และ component) / เอาชิ้นออกจาก assembly / แก้ / ย้าย / คัดลอก / หมุน / มิเรอร์ / assembly / project info / work plane / save / numbering / drawing (สร้าง แก้ title/UDA issue update ใส่ text ปิด สร้าง view ใส่ mark และเส้นบอกขนาด แก้ object จัดวาง view) | ทำใน 1 ครั้ง (ตรวจแบบ preview ก่อนภายใน แล้ว apply) |
+| DESTRUCTIVE | `tekla_delete_objects`, `tekla_delete_drawings`, `tekla_delete_drawing_objects`, `tekla_modify_drawing_view` (ย้ายและเปลี่ยน scale ทำทันที; ลบ view ต้องอนุมัติ; preview การลบแสดง object ใน view และ section/detail mark ใน view อื่นที่อาจหายไปด้วย), `tekla_batch_execute` (batch ที่ไม่มีขั้นลบทำทันที; ถ้ามีขั้นลบ ทั้ง batch ใช้ token เดียว; preview แสดงทุกขั้น ขั้นที่อ้างผลขั้นก่อนแสดงเป็น deferred; apply หยุดที่ขั้นแรกที่ล้มหรืออ่านค่ากลับไม่ตรง ขั้นที่ทำแล้วไม่ undo; audit 1 รายการต่อ batch พร้อมผลทุกขั้น) | การลบต้อง preview → อนุมัติ → apply และ preview ต้องแสดงรายการทุกชิ้นที่จะถูกลบ |
 
-## ขั้นตอน preview → apply
+## ขั้นตอนการเปลี่ยนโมเดล
 
-1. Claude เรียก tool ด้วย `mode: "preview"`
+**สร้าง / แก้ / ย้าย:** Claude เรียกครั้งเดียว ไม่ส่ง `mode` โปรแกรมตรวจ input และ catalog ก่อน ถ้าผ่านจึง apply และส่งคำเตือนกลับมากับผลลัพธ์ เรียกด้วย `mode: "preview"` ได้ถ้าต้องการดูผลโดยไม่เปลี่ยนโมเดล
+
+**ลบ (หรือทุกการเปลี่ยนแปลงเมื่อ `confirmWrites` = true):**
+
+1. Claude เรียก tool โดยไม่ส่ง `mode` (หรือ `mode: "preview"`)
    - โมเดล **ไม่เปลี่ยน**
    - ได้สิ่งที่จะเปลี่ยน (ค่าเดิม → ค่าใหม่, จำนวนชิ้น, รายการชิ้นที่จะลบ) + `confirm_token`
    - ตรวจชื่อ profile / material / bolt / rebar กับ catalog ของ environment ก่อน ถ้าไม่มีจริงจะปฏิเสธตั้งแต่ขั้นนี้
@@ -74,7 +79,7 @@ Tekla Open API **ไม่มี undo** ทุกการเปลี่ยน�
 ## สิ่งที่โปรแกรมไม่ทำ
 
 - ไม่ส่งข้อมูลโมเดลออกนอกเครื่อง นอกจากสิ่งที่ Claude อ่านผ่าน tool ในการสนทนา
-- ไม่ save โมเดลเอง (ต้องเรียก `tekla_save_model` และผ่านการอนุมัติ)
+- ไม่ save โมเดลเอง (ต้องเรียก `tekla_save_model`)
 - ไม่เขียนทับไฟล์ export / report ที่มีอยู่แล้ว
 - `output_dir` ใช้ได้เฉพาะ `exportDir` และโฟลเดอร์ที่ผู้ใช้ใส่ใน `allowedExportDirs` ของ `settings.json` (ไม่ได้ตรวจ junction ในโฟลเดอร์ที่อนุญาต)
 - `tekla_export_skp` ไม่บังคับปิด `ExportSketchUp.exe` เพราะ work plane อาจไม่ถูกคืน

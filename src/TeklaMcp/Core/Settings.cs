@@ -13,6 +13,9 @@ namespace TeklaMcp.Core
         /// <summary>true = WRITE and DESTRUCTIVE tools are refused.</summary>
         [JsonProperty("readOnly")] public bool ReadOnly { get; set; }
 
+        /// <summary>true = every change needs preview + confirm_token, not only deletes.</summary>
+        [JsonProperty("confirmWrites")] public bool ConfirmWrites { get; set; }
+
         /// <summary>debug | info | warning | error</summary>
         [JsonProperty("logLevel")] public string LogLevel { get; set; } = "info";
 

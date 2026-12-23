@@ -7,7 +7,7 @@ namespace TeklaMcp.Core
     {
         /// <summary>Runs immediately.</summary>
         Read,
-        /// <summary>Two steps: preview → apply with confirm_token.</summary>
+        /// <summary>Applies in one call (mode omitted); mode="preview" is an optional dry run. Two steps only with settings confirmWrites.</summary>
         Write,
         /// <summary>Two steps; preview must list every affected object in data.objects.</summary>
         Destructive
@@ -49,6 +49,12 @@ namespace TeklaMcp.Core
         ToolResult Execute(JObject args);
     }
 
+    /// <summary>A DESTRUCTIVE tool that deletes only with some arguments; other calls are treated like WRITE.</summary>
+    internal interface IConditionalDestructive
+    {
+        bool Destroys(JObject args);
+    }
+
     /// <summary>WRITE / DESTRUCTIVE tool. The SafetyGate decides which method runs.</summary>
     internal interface IWriteTool : ITool
     {

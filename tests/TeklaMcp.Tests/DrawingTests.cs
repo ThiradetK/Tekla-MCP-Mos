@@ -26,7 +26,7 @@ namespace TeklaMcp.Tests
                 Assert.StartsWith("tekla_", t.Name);
                 var expected = read.Contains(t.Name) ? ToolLevel.Read : destructive.Contains(t.Name) ? ToolLevel.Destructive : ToolLevel.Write;
                 Assert.Equal(expected, t.Level);
-                if (t.Level != ToolLevel.Read) Assert.Contains("mode", ((JArray)t.InputSchema["required"]).Values<string>());
+                if (t.Level != ToolLevel.Read) Assert.DoesNotContain("mode", (t.InputSchema["required"] as JArray ?? new JArray()).Values<string>());
             });
             var reg = new ToolRegistry();
             foreach (var t in tools) reg.Add(t);

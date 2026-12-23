@@ -9,19 +9,23 @@ using S = TeklaMcp.Core.SchemaBuilder;
 namespace TeklaMcp.Tools.Modify
 {
     /// <summary>WRITE/DESTRUCTIVE tool backed by the worker "write" op. The SafetyGate calls Preview or Apply.</summary>
-    internal sealed class WorkerWriteTool : IWriteTool
+    internal sealed class WorkerWriteTool : IWriteTool, IConditionalDestructive
     {
         private readonly TeklaWorker _worker;
         private readonly string _action;
         private readonly Func<JObject, JObject> _map;
         private readonly Func<JObject, TimeSpan?> _timeout;
+        private readonly Func<JObject, bool> _destroys;
 
         /// <param name="timeout">Time limit for one call from its arguments (null = the settings timeout), for tools whose work grows with the request.</param>
         public WorkerWriteTool(TeklaWorker worker, string name, string title, string description, ToolLevel level,
-                               JObject properties, string[] required, string action, Func<JObject, JObject> map = null, Func<JObject, TimeSpan?> timeout = null)
+                               JObject properties, string[] required, string action, Func<JObject, JObject> map = null, Func<JObject, TimeSpan?> timeout = null,
+                               Func<JObject, bool> destroys = null)
         {
+            _destroys = destroys;
             _worker = worker; Name = name; Title = title; Level = level; _action = action; _map = map ?? (a => a); _timeout = timeout ?? (a => null);
-            Description = description + WriteTools.TwoStep + (level == ToolLevel.Destructive ? " The preview lists every object that will be deleted." : "");
+            Description = description + (level != ToolLevel.Destructive ? WriteTools.OneStep
+                : (destroys == null ? " Deleting" : " Applies at once unless it deletes; a delete") + WriteTools.TwoStep + " The preview lists every object that will be deleted.");
             InputSchema = S.ForWrite(properties, required);
         }
 
@@ -30,6 +34,8 @@ namespace TeklaMcp.Tools.Modify
         public string Description { get; }
         public ToolLevel Level { get; }
         public JObject InputSchema { get; }
+
+        public bool Destroys(JObject args) => _destroys == null || _destroys(args);
 
         public ToolResult Preview(JObject args) => Run(args, "preview");
         public ToolResult Apply(JObject args) => Run(args, "apply");
@@ -59,9 +65,12 @@ namespace TeklaMcp.Tools.Modify
 
         public static IEnumerable<IWriteTool> BatchSteps(IEnumerable<ITool> tools) => tools.OfType<IWriteTool>().Where(t => BatchStepNames.Contains(t.Name));
 
-        public const string TwoStep = " Two steps: call with mode=\"preview\" (nothing changes; returns the planned change and a confirm_token), show it to the user, " +
+        public const string OneStep = " Applies in one call (omit mode); mode=\"preview\" is an optional dry run. " +
+                                      "Objects are committed and read back; 'verification' reports any mismatch. Global coordinates in mm; there is no undo.";
+
+        public const string TwoStep = " takes two calls: the first returns the planned change and a confirm_token (nothing changes); show it to the user, " +
                                       "then call again with identical arguments, mode=\"apply\" and the confirm_token ONLY after the user explicitly approves. " +
-                                      "After apply the objects are committed and read back; 'verification' reports any mismatch. Global coordinates in mm; there is no undo.";
+                                      "Global coordinates in mm; there is no undo.";
 
         private static JObject Pt(string d) => S.Array(S.Number("mm"), d + " [x, y, z] in global mm.");
         private static JObject Guids(string d) => S.Array(S.String("GUID"), d);

@@ -1,12 +1,15 @@
 using System;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 
 namespace TeklaMcp.Core
 {
     /// <summary>
     /// Runs a tool according to its level.
-    /// READ: run. WRITE/DESTRUCTIVE: refused in read-only mode; "preview" returns changes + confirm_token;
-    /// "apply" needs a valid token issued for the same tool and identical arguments. Every apply attempt is audited.
+    /// READ: run. WRITE/DESTRUCTIVE: refused in read-only mode; "preview" returns changes + confirm_token.
+    /// Calls that delete (or all writes with confirmWrites) need "apply" with a token issued for the same tool and identical
+    /// arguments; with mode omitted they return the preview. Other writes run in one call (preview checks, then apply).
+    /// Every apply attempt is audited.
     /// </summary>
     internal sealed class SafetyGate
     {
@@ -34,8 +37,30 @@ namespace TeklaMcp.Core
 
             string mode = (string)args[SchemaBuilder.ModeProperty];
             if (mode == "preview") return Preview(wt, args);
-            if (mode == "apply") return Apply(wt, args);
-            return ToolResult.Fail("invalid_mode", "Argument 'mode' must be \"preview\" or \"apply\".");
+            if (mode != null && mode != "apply") return ToolResult.Fail("invalid_mode", "Argument 'mode' must be \"preview\" or \"apply\".");
+            if (!string.IsNullOrEmpty((string)args[SchemaBuilder.TokenProperty])) return Apply(wt, args);
+            if (!NeedsConfirm(wt, args)) return Direct(wt, args);
+            return mode == null ? Preview(wt, args) : Apply(wt, args); // apply without token is refused there
+        }
+
+        private bool NeedsConfirm(IWriteTool tool, JObject args) =>
+            _settings.ConfirmWrites ||
+            (tool.Level == ToolLevel.Destructive && (!(tool is IConditionalDestructive c) || c.Destroys(args)));
+
+        /// <summary>One-call write: the preview still validates first, and its warnings are kept in the result.</summary>
+        private ToolResult Direct(IWriteTool tool, JObject args)
+        {
+            var preview = tool.Preview(args);
+            if (preview.IsError) return preview;
+            var result = Execute(tool, args);
+            if (preview.Data["warnings"] is JArray warnings && warnings.Count > 0)
+            {
+                var all = result.Data["warnings"] as JArray ?? new JArray();
+                foreach (var w in warnings)
+                    if (!all.Any(x => JToken.DeepEquals(x, w))) all.Add(w.DeepClone());
+                result.Data["warnings"] = all;
+            }
+            return result;
         }
 
         private ToolResult Preview(IWriteTool tool, JObject args)
@@ -52,7 +77,9 @@ namespace TeklaMcp.Core
             string token = _tokens.Issue(tool.Name, args, out DateTime expires);
             result.Data["confirm_token"] = token;
             result.Data["confirm_token_expires_utc"] = expires.ToString("o");
-            result.Data["next_step"] = "Show these changes to the user. Only after the user explicitly approves, call " + tool.Name +
+            result.Data["next_step"] = !NeedsConfirm(tool, args)
+                ? "Dry run only. To make the change, call again without mode."
+                : "Show these changes to the user. Only after the user explicitly approves, call " + tool.Name +
                                        " again with the same arguments, mode=\"apply\" and this confirm_token.";
             result.Summary = "PREVIEW ONLY - model not changed. " + result.Summary;
             return result;
@@ -67,7 +94,11 @@ namespace TeklaMcp.Core
                 _audit.Write(tool.Name, tool.Level, "refused", args, null, "token_" + check.ToString().ToLowerInvariant());
                 return ToolResult.Fail("confirm_token_" + Snake(check), TokenMessage(check));
             }
+            return Execute(tool, args);
+        }
 
+        private ToolResult Execute(IWriteTool tool, JObject args)
+        {
             ToolResult result;
             try { result = tool.Apply(args); }
             catch (Exception ex)
