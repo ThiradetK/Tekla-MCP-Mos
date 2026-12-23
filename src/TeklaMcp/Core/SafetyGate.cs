@@ -9,7 +9,7 @@ namespace TeklaMcp.Core
     /// READ: run. WRITE/DESTRUCTIVE: refused in read-only mode; "preview" returns changes + confirm_token.
     /// Calls that delete (or all writes with confirmWrites) need "apply" with a token issued for the same tool and identical
     /// arguments; with mode omitted they return the preview. Other writes run in one call (preview checks, then apply).
-    /// Every apply attempt is audited.
+    /// Every apply attempt is audited, and every refused call except an explicit mode="preview".
     /// </summary>
     internal sealed class SafetyGate
     {
@@ -28,19 +28,39 @@ namespace TeklaMcp.Core
             if (tool.Level == ToolLevel.Read) return ((IReadTool)tool).Execute(args);
 
             var wt = (IWriteTool)tool;
+            string mode = (string)args[SchemaBuilder.ModeProperty];
             if (_settings.ReadOnly)
             {
-                var r = ToolResult.Fail("read_only", "Server is in read-only mode (settings.json readOnly=true). Write tools are disabled.");
-                if ((string)args[SchemaBuilder.ModeProperty] == "apply") _audit.Write(tool.Name, tool.Level, "refused", args, null, "read_only");
-                return r;
+                if (mode != "preview") Refused(wt, args, "read_only");
+                return ToolResult.Fail("read_only", "Server is in read-only mode (settings.json readOnly=true). Write tools are disabled.");
             }
 
-            string mode = (string)args[SchemaBuilder.ModeProperty];
             if (mode == "preview") return Preview(wt, args);
-            if (mode != null && mode != "apply") return ToolResult.Fail("invalid_mode", "Argument 'mode' must be \"preview\" or \"apply\".");
+            if (mode != null && mode != "apply")
+            {
+                Refused(wt, args, "invalid_mode");
+                return ToolResult.Fail("invalid_mode", "Argument 'mode' must be \"preview\" or \"apply\".");
+            }
             if (!string.IsNullOrEmpty((string)args[SchemaBuilder.TokenProperty])) return Apply(wt, args);
             if (!NeedsConfirm(wt, args)) return Direct(wt, args);
-            return mode == null ? Preview(wt, args) : Apply(wt, args); // apply without token is refused there
+            return mode == null ? Audited(wt, args, () => Preview(wt, args)) : Apply(wt, args); // apply without token is refused there
+        }
+
+        private void Refused(IWriteTool tool, JObject args, string reason) =>
+            _audit.Write(tool.Name, tool.Level, "refused", args, null, reason);
+
+        /// <summary>Preview step of a call that was meant to change something (mode is not "preview"): a refusal is audited.</summary>
+        private ToolResult Audited(IWriteTool tool, JObject args, Func<ToolResult> preview)
+        {
+            ToolResult r;
+            try { r = preview(); }
+            catch (Exception ex)
+            {
+                Refused(tool, args, ex.GetType().Name + ": " + ex.Message);
+                throw;
+            }
+            if (r.IsError) Refused(tool, args, (string)r.Data["error"]?["code"]);
+            return r;
         }
 
         private bool NeedsConfirm(IWriteTool tool, JObject args) =>
@@ -50,7 +70,7 @@ namespace TeklaMcp.Core
         /// <summary>One-call write: the preview still validates first, and its warnings are kept in the result.</summary>
         private ToolResult Direct(IWriteTool tool, JObject args)
         {
-            var preview = tool.Preview(args);
+            var preview = Audited(tool, args, () => tool.Preview(args));
             if (preview.IsError) return preview;
             var result = Execute(tool, args);
             if (preview.Data["warnings"] is JArray warnings && warnings.Count > 0)
@@ -91,7 +111,7 @@ namespace TeklaMcp.Core
             var check = _tokens.Consume(token, tool.Name, args);
             if (check != TokenCheck.Ok)
             {
-                _audit.Write(tool.Name, tool.Level, "refused", args, null, "token_" + check.ToString().ToLowerInvariant());
+                Refused(tool, args, "token_" + check.ToString().ToLowerInvariant());
                 return ToolResult.Fail("confirm_token_" + Snake(check), TokenMessage(check));
             }
             return Execute(tool, args);

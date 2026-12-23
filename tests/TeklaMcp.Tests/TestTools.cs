@@ -22,6 +22,7 @@ namespace TeklaMcp.Tests
         public FakeWriteTool(ToolLevel level = ToolLevel.Write, bool listObjects = true) { Level = level; _listObjects = listObjects; }
         private readonly bool _listObjects;
         public int PreviewCalls, ApplyCalls;
+        public System.Func<ToolResult> FailPreview;
         public string Name => "tekla_fake_write";
         public string Title => "Fake write";
         public string Description => "Fake write tool";
@@ -31,6 +32,7 @@ namespace TeklaMcp.Tests
         public ToolResult Preview(JObject args)
         {
             PreviewCalls++;
+            if (FailPreview != null) return FailPreview();
             var data = new JObject { ["changes"] = new JArray("set value " + args["value"]) };
             if (_listObjects) data["objects"] = new JArray(new JObject { ["guid"] = "00000000-0000-0000-0000-000000000001" });
             return ToolResult.Ok("would set value", data);

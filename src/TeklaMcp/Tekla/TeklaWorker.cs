@@ -96,7 +96,10 @@ namespace TeklaMcp.Tekla
                     throw new TeklaException("tekla_busy", TeklaText.NotStarted);
                 }
                 // A started call stays in Pending until the worker answers, so IsBusy knows about it.
-                throw new TeklaException("tekla_timeout", "Tekla did not respond within " + (int)timeout.TotalSeconds + " s. Tekla may be busy or showing a dialog.");
+                string message = "Tekla did not respond within " + (int)timeout.TotalSeconds + " s. Tekla may be busy or showing a dialog.";
+                if (op == "write" && (string)args?["mode"] == "apply")
+                    message += " The change was started and Tekla may still apply it: check the model (or drawing) before calling again, because a retry can create duplicates.";
+                throw new TeklaException("tekla_timeout", message);
             }
             return call.Result.Task.Result;
         }

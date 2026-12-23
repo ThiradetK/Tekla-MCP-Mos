@@ -143,7 +143,7 @@ Settings → Apps → Installed apps → **Tekla MCP Server** → Uninstall
 |---|---|
 | Claude ไม่เห็น tool `tekla_*` | Quit Claude Desktop จาก tray แล้วเปิดใหม่; รัน `--doctor` ดูว่ามี entry ใน config |
 | `not_connected` | เปิด Tekla Structures 2026 และเปิดโมเดล; โปรแกรมเชื่อมต่อใหม่ให้เองในคำสั่งถัดไป |
-| `tekla_timeout` | Tekla ไม่ว่าง (มีหน้าต่าง dialog ค้าง หรือโมเดลใหญ่) ปิด dialog แล้วลองใหม่ หรือเพิ่ม `teklaTimeoutSeconds` |
+| `tekla_timeout` | Tekla ไม่ว่าง (มีหน้าต่าง dialog ค้าง หรือโมเดลใหญ่) ปิด dialog แล้วลองใหม่ หรือเพิ่ม `teklaTimeoutSeconds` ถ้าเป็นคำสั่งเปลี่ยนโมเดล Tekla อาจยังทำอยู่ ให้ตรวจโมเดลก่อนลองใหม่ (สั่งซ้ำอาจได้ชิ้นซ้ำ) |
 | `tekla_busy` | มีคำสั่งอื่นใช้ Tekla อยู่จนหมดเวลา คำสั่งนี้**ยังไม่ได้เริ่มและจะไม่รันทีหลัง** รอให้ Tekla ว่างแล้วสั่งใหม่ |
 | `read_only` | ตั้ง `readOnly` ไว้ รัน `--readonly off` แล้ว restart Claude |
 | `confirm_token_*` | token หมดอายุ ใช้ไปแล้ว หรือ argument เปลี่ยน ให้ Claude ทำ preview ใหม่ |

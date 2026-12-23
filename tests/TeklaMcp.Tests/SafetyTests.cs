@@ -102,6 +102,41 @@ namespace TeklaMcp.Tests
             Assert.Equal(0, tool.PreviewCalls + tool.ApplyCalls);
         }
 
+        [Theory]
+        [InlineData(null)]
+        [InlineData("apply")]
+        public void ReadOnly_RefusalOfARealCall_IsAudited(string mode)
+        {
+            var h = new Harness(true, new FakeWriteTool());
+            var args = new JObject { ["value"] = 1 };
+            if (mode != null) args["mode"] = mode;
+            h.Call("tekla_fake_write", args);
+            h.Call("tekla_fake_write", new JObject { ["value"] = 1, ["mode"] = "preview" }, 2);   // a dry run is not logged
+            var entry = h.AuditEntries().Single();
+            Assert.Equal("refused", (string)entry["outcome"]);
+            Assert.Equal("read_only", (string)entry["reason"]);
+        }
+
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public void CallRefusedByItsPreview_IsAudited_UnlessDryRun(bool destructive, bool throws)
+        {
+            var tool = new FakeWriteTool(destructive ? ToolLevel.Destructive : ToolLevel.Write)
+            {
+                FailPreview = () => throws ? throw new TeklaMcp.Tekla.TeklaException("invalid_arguments", "bad profile") : ToolResult.Fail("invalid_arguments", "bad profile")
+            };
+            var h = new Harness(false, tool);
+            h.Call("tekla_fake_write", new JObject { ["value"] = 1, ["mode"] = "preview" });
+            Assert.Empty(h.AuditEntries());
+            var r = h.Call("tekla_fake_write", new JObject { ["value"] = 1 }, 2);
+            Assert.Equal("invalid_arguments", (string)Sc(r)["error"]["code"]);
+            Assert.Equal("refused", (string)h.AuditEntries().Single()["outcome"]);
+            Assert.Equal(0, tool.ApplyCalls);
+        }
+
         [Fact]
         public void DestructivePreview_WithoutObjectList_IsRejected()
         {

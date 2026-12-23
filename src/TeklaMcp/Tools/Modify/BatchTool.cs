@@ -201,6 +201,15 @@ namespace TeklaMcp.Tools.Modify
 
         public ToolResult Apply(JObject args)
         {
+            // Deferred steps have no preview, so their warnings are only in their apply results.
+            var warnings = new List<string>();
+            var result = RunSteps(args, warnings);
+            if (warnings.Count > 0) result.Data["warnings"] = new JArray(warnings.Distinct());
+            return result;
+        }
+
+        private ToolResult RunSteps(JObject args, List<string> warnings)
+        {
             var steps = Steps(args, out var error);
             if (error != null) return error;
 
@@ -218,6 +227,7 @@ namespace TeklaMcp.Tools.Modify
                 ToolResult r;
                 try { r = _tools[toolName].Apply(stepArgs); }
                 catch (TeklaException ex) { return Stopped(i, toolName, ex.Code, ex.Message, done, affected, steps.Count); }
+                if (r.Data["warnings"] is JArray stepWarnings) warnings.AddRange(stepWarnings.Select(w => "step " + (i + 1) + ": " + w));
                 if (r.IsError) return Stopped(i, toolName, (string)r.Data["error"]?["code"] ?? "tekla_error", (string)r.Data["error"]?["message"] ?? r.Summary, done, affected, steps.Count);
 
                 var stepAffected = r.Data["affected"] as JArray ?? new JArray();

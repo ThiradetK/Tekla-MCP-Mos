@@ -99,10 +99,10 @@ namespace TeklaMcp.Tests
         /// <summary>
         /// Fake worker: says "started" for its first request and answers it when the file "release" exists. It reads no other request before that.
         /// </summary>
-        [Fact]
-        public void Worker_TellsStartedAndWaitingCallsApart()
+        private static string FakeWorker(out string release)
         {
-            string dir = TempDir(), cmd = Path.Combine(dir, "fake.cmd"), release = Path.Combine(dir, "release");
+            string dir = TempDir(), cmd = Path.Combine(dir, "fake.cmd");
+            release = Path.Combine(dir, "release");
             File.WriteAllText(Path.Combine(dir, "fake.ps1"),
                 "$id = ([Console]::In.ReadLine() | ConvertFrom-Json).id\r\n" +
                 "[Console]::Out.WriteLine('{\"id\":' + $id + ',\"started\":true}')\r\n" +
@@ -110,6 +110,27 @@ namespace TeklaMcp.Tests
                 "[Console]::Out.WriteLine('{\"id\":' + $id + ',\"ok\":true,\"result\":{}}')\r\n" +
                 "$null = [Console]::In.ReadToEnd()\r\n", Encoding.ASCII);
             File.WriteAllText(cmd, "@powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0fake.ps1\"\r\n", Encoding.ASCII);
+            return cmd;
+        }
+
+        /// <summary>A retry of a timed-out one-call write would create duplicates.</summary>
+        [Fact]
+        public void Worker_TimeoutOfAStartedWrite_SaysToCheckBeforeRetrying()
+        {
+            string cmd = FakeWorker(out string release);
+            using (var worker = new TeklaWorker(cmd, TimeSpan.FromSeconds(15)))
+            {
+                var ex = Assert.Throws<TeklaException>(() => worker.Call("write", new JObject { ["mode"] = "apply" }, false));
+                File.WriteAllText(release, "");
+                Assert.Equal("tekla_timeout", ex.Code);
+                Assert.Contains("may still apply it", ex.Message);
+            }
+        }
+
+        [Fact]
+        public void Worker_TellsStartedAndWaitingCallsApart()
+        {
+            string cmd = FakeWorker(out string release);
             using (var worker = new TeklaWorker(cmd, TimeSpan.FromSeconds(15)))
             {
                 Assert.False(worker.IsBusy("export_skp"));
@@ -118,6 +139,7 @@ namespace TeklaMcp.Tests
                 Assert.Equal("tekla_busy", Assert.Throws<TeklaException>(() => worker.Call("write", null, false, TimeSpan.FromSeconds(1))).Code);
                 Assert.False(worker.IsBusy("write"));            // never started, so nothing is left running
                 Assert.Equal("tekla_timeout", first.Result.Code);
+                Assert.DoesNotContain("may still apply it", first.Result.Message);   // not a model change
                 Assert.True(worker.IsBusy("export_skp"));        // it did start and is still running
                 File.WriteAllText(release, "");
                 Assert.True(SpinWait.SpinUntil(() => !worker.IsBusy("export_skp"), 10000));

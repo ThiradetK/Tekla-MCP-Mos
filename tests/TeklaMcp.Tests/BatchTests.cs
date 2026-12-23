@@ -24,17 +24,20 @@ namespace TeklaMcp.Tests
                 ["guid"] = SchemaBuilder.String("guid"), ["fail"] = SchemaBuilder.Boolean("fail"), ["mismatch"] = SchemaBuilder.Boolean("mismatch")
             });
             public JObject PreviewData = new JObject();
+            public string ApplyWarning;
             public ToolResult Preview(JObject a) => (bool?)a["fail"] == true ? ToolResult.Fail("invalid_arguments", "bad") : ToolResult.Ok("preview " + Name, (JObject)PreviewData.DeepClone());
             public ToolResult Apply(JObject a)
             {
                 if ((bool?)a["fail"] == true) return ToolResult.Fail("tekla_error", "boom");
                 Applied.Add(a);
                 _n++;
-                return ToolResult.Ok("applied " + Name, new JObject
+                var data = new JObject
                 {
                     ["affected"] = new JArray(Name + "-" + _n + "-a", Name + "-" + _n + "-b"),
                     ["verification"] = new JObject { ["ok"] = (bool?)a["mismatch"] != true, ["mismatches"] = new JArray() }
-                });
+                };
+                if (ApplyWarning != null) data["warnings"] = new JArray(ApplyWarning, ApplyWarning);
+                return ToolResult.Ok("applied " + Name, data);
             }
         }
 
@@ -154,6 +157,25 @@ namespace TeklaMcp.Tests
             Assert.True(r.IsError);
             Assert.Equal("verification_failed", (string)r.Data["error"]["code"]);
             Assert.Single(create.Applied);
+        }
+
+        [Fact]
+        public void Apply_CopiesStepWarnings_AlsoOfDeferredAndFailedRuns_WithoutDuplicates()
+        {
+            var (b, create, modify) = Make();
+            create.PreviewData = new JObject { ["warnings"] = new JArray("w-create") };
+            create.ApplyWarning = "w-create";
+            modify.ApplyWarning = "w-deferred";   // step 2 is deferred: no preview
+            var steps = Steps(("tekla_create_beam", new JObject()), ("tekla_modify_objects", new JObject { ["guid"] = "{{step1.guid}}" }));
+            var sc = new Harness(false, b).Call("tekla_batch_execute", steps)["result"]["structuredContent"];
+            var w = sc["warnings"].Values<string>().ToList();
+            Assert.Equal(w.Distinct().Count(), w.Count);
+            Assert.Contains("step 1: w-create", w);
+            Assert.Contains("step 2: w-deferred", w);
+
+            var stopped = b.Apply(Steps(("tekla_create_beam", new JObject()), ("tekla_modify_objects", new JObject { ["fail"] = true })));
+            Assert.True(stopped.IsError);
+            Assert.Equal(new[] { "step 1: w-create" }, stopped.Data["warnings"].Values<string>().ToArray());
         }
 
         [Fact]
